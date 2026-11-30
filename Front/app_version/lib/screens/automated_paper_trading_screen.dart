@@ -131,6 +131,8 @@ class _AutomatedPaperTradingScreenState
 
   Widget _portfolio(AutomatedPaperSnapshot snapshot) {
     final portfolio = snapshot.portfolio;
+    final account = snapshot.sharedAccount;
+    final accountLabel = account == null ? '' : '공유 계좌 ';
     final online = snapshot.online && !_failed;
     return _card('${snapshot.stockName} (${snapshot.stockCode})', [
       Wrap(
@@ -146,11 +148,15 @@ class _AutomatedPaperTradingScreenState
       if (snapshot.krwPerUsd case final fx?)
         TextBody('원화 환산 모의 잔고 · 1 USD = ${_won(fx)} 고정'),
       TextBody(
-        '순자산 ${_won(portfolio.netAsset)} · 시작 현금 ${_won(portfolio.initialCash)}',
+        '$accountLabel순자산 ${_won(portfolio.netAsset)} · 시작 현금 ${_won(portfolio.initialCash)}',
       ),
       TextBody(
-        '가상 현금 ${_won(portfolio.cash)} · 보유 ${_shares(portfolio.quantity)}주',
+        '$accountLabel현금 ${_won(portfolio.cash)} · 이 종목 보유 ${_shares(portfolio.quantity)}주',
       ),
+      if (account != null)
+        TextBody(
+          '주문 가능 ${_won(account.availableCash)} · 예약 ${_won(account.reservedCash)}',
+        ),
       TextBody(
         '실현손익 ${_won(portfolio.realizedProfit, signed: true)} · '
         '미실현손익 ${_won(portfolio.unrealizedProfit, signed: true)}',
@@ -164,6 +170,23 @@ class _AutomatedPaperTradingScreenState
   }
 
   Widget _entry(AutomatedPaperSnapshot snapshot) {
+    final seed = snapshot.sharedAccount?.seedOrder;
+    if (seed != null) {
+      final status = switch (seed.status) {
+        'QUEUED' => '정규장 및 유효 시세 대기',
+        'ACTIVE' => '체결 진행 중',
+        'FILLED' => '체결 완료',
+        'PARTIAL' => '부분 체결 후 종료',
+        'CANCELED' => '취소',
+        _ => seed.status,
+      };
+      return _card('초기 모의매수 주문', [
+        TextBody('주문 ${seed.id} · $status · 예산 ${_won(seed.budget)}'),
+        TextBody('요청 ${_kst(seed.requestedAt)}'),
+        if (seed.filled > 0)
+          TextBody('체결 ${_shares(seed.filled)}주 · 사용 ${_won(seed.spent)}'),
+      ]);
+    }
     final entry = snapshot.entry;
     return _card('최초 매수 기준', [
       TextBody(entry.rule),
@@ -202,7 +225,11 @@ class _AutomatedPaperTradingScreenState
       TextBody(
         '${_shares(fill.quantity)}주 × ${_won(fill.price)} · 비용 ${_won(fill.costs)}',
       ),
-      TextBody('${fill.rule} · 조건 경계 ${_won(fill.threshold)}'),
+      TextBody(
+        fill.threshold == null
+            ? fill.rule
+            : '${fill.rule} · 조건 경계 ${_won(fill.threshold)}',
+      ),
       if (fill.side == 'SELL')
         TextBody('실현손익 ${_won(fill.realizedProfit, signed: true)}'),
     ],
