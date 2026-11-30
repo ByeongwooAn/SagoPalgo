@@ -41,6 +41,9 @@ def daily_report(config, day, daily, totals, change, state):
         f"- 마감 순자산 {money(totals['equity'])} · 누적 실현손익 {money(mark['realized'])}",
         '', '일일 순손익은 이전 마감 순자산 대비 증감입니다. 첫날은 가상 시작 현금과 비교합니다. '
         '마감 순자산은 가상 현금과 보유분 예상 순매도대금의 합입니다.', '', '## 주문과 체결', '']
+    if config.get('market') == 'NASDAQ':
+        info[2] = f"- 실행 `{config['id']}` · NASDAQ 현지 거래일 · 체결 시각 KST · {status}"
+        info.insert(3, f"- 원화 환산 모의 원장 · 고정 환율 1 USD = {money(config['krw_per_usd'])}")
     if daily.get('entry_average') is not None:
         average = D(daily['entry_average'])
         threshold = min(average * SMA_CUT, D(daily['prior']))
@@ -104,8 +107,9 @@ def publish(folder, state, config, costs, finished, write):
     status = '종가 자료 대기' if missing_mark else '마감 집계'
     if state['hold']:
         status += ' · 기준가 확인 필요'
+    trading_dates = 'NASDAQ 현지 거래일' if config.get('market') == 'NASDAQ' else 'KST'
     lines = [f"# {config['name']} 모의매매 최종 보고서", '',
-        f"- 실행 `{config['id']}` · {summaries[0][0]} ~ {last_day} KST · {status}",
+        f"- 실행 `{config['id']}` · {summaries[0][0]} ~ {last_day} {trading_dates} · {status}",
         f"- 가상 시작 현금 {money(start)} · 장중 시세 관측일 {coverage_count}/{len(summaries)}일",
         f"- **최종 순손익 {money(profit)} · 수익률 {returns}** · 마감 순자산 {money(previous)}",
         f"- 누적 실현손익 {money(last['close']['realized'])} · 마감 미실현손익 {money(totals['unrealized'])}",
@@ -116,6 +120,8 @@ def publish(folder, state, config, costs, finished, write):
         '최대 낙폭은 확인된 장중 시세와 마감 평가에서 구한 값입니다. 관측 공백과 체결 모형은 일별 보고서와 전략 문서에서 확인할 수 있습니다.', '',
         '## 일별 결과', '', '| 거래일 | 시세 관측 | 매수 체결 | 매도 체결 | 일일 순손익 | 마감 순자산 |',
         '| --- | ---: | ---: | ---: | ---: | ---: |']
+    if config.get('market') == 'NASDAQ':
+        lines.insert(3, f"- 원화 환산 모의 원장 · 고정 환율 1 USD = {money(config['krw_per_usd'])}")
     for day, daily, values, change in summaries:
         lines += [f"| [{day}](daily/{day}.md) | {daily['observations']:,} | {values['buy']} | {values['sell']} | {money(change)} | {money(values['equity'])} |"]
     update(folder / 'final.md', '\n'.join(lines) + '\n')
@@ -157,6 +163,7 @@ def dashboard(state, config, costs, current, reference_day, sma_start, sma_appli
     elif not sma_applies and prior is not None:
         threshold = D(prior) * CUT
     return dict(schemaVersion=1, runId=config['id'], stockCode=config['symbol'], stockName=config['name'],
+        market=config.get('market', 'KRX'), krwPerUsd=config.get('krw_per_usd'),
         status=current['status'], publishedAt=current['asof'], startedAt=state['started'],
         endDate=max(config['sessions']), lastMarketAt=current['last_market_at'],
         entry=dict(rule=SMA_RULE if sma_applies else PREVIOUS_CLOSE_RULE, appliesOn=str(reference_day),

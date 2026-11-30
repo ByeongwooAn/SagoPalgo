@@ -1,11 +1,13 @@
 """Allowlisted, read-only KIS KRX data for the paper-trading worker."""
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+import fcntl
 import json
 import os
 from pathlib import Path
 from urllib import error, parse, request
+from zoneinfo import ZoneInfo
 
 from strategy import Tick
 
@@ -13,6 +15,10 @@ from strategy import Tick
 KST = timezone(timedelta(hours=9), 'KST')
 BASE_URL = 'https://openapi.koreainvestment.com:9443'
 QUOTATIONS = '/uapi/domestic-stock/v1/quotations/'
+OVERSEAS_QUOTATIONS = '/uapi/overseas-price/v1/quotations/'
+NEW_YORK = ZoneInfo('America/New_York')
+NASDAQ_2026_HOLIDAYS = frozenset(date.fromisoformat(f'2026-{day}') for day in (
+    '01-01', '01-19', '02-16', '04-03', '05-25', '06-19', '07-03', '09-07', '11-26', '12-25'))
 LIMIT = 1024 * 1024
 
 
@@ -41,8 +47,6 @@ class KisMarket:
         self.symbol = symbol
         self.token_path = Path(token_path)
         self.token = None
-        self.next_auth = None
-        self.cache_checked = False
         self.key = os.environ['SAGOPALGO_KIS_APP_KEY']
         self.secret = os.environ['SAGOPALGO_KIS_APP_SECRET']
         self.base = os.environ['SAGOPALGO_KIS_BASE_URL'].rstrip('/')
@@ -68,20 +72,36 @@ class KisMarket:
         except (OSError, ValueError):
             raise DataError('KIS 통신 또는 응답 형식 오류') from None
 
+    def cached_token(self):
+        try:
+            cached = json.loads(self.token_path.read_text(encoding='utf-8'))
+            token, expiry = cached['token'], datetime.fromisoformat(cached['expires'])
+            if isinstance(token, str) and token and expiry.utcoffset() is not None:
+                return token, expiry
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
     def authenticate(self):
         current = now()
-        if not self.cache_checked and self.token_path.exists():
-            try:
-                cached = json.loads(self.token_path.read_text(encoding='utf-8'))
-                self.token = (cached['token'], datetime.fromisoformat(cached['expires']))
-            except (OSError, ValueError, KeyError, TypeError):
-                self.token = None
-        self.cache_checked = True
         if self.token and current < self.token[1]:
             return self.token[0]
-        if self.next_auth and current < self.next_auth:
-            raise DataError('KIS 시세 토큰 발급 재시도 대기')
-        self.next_auth = current + timedelta(seconds=65)
+        with self.token_path.with_suffix('.lock').open('a+', encoding='utf-8') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = now()
+            self.token = self.cached_token()
+            if self.token and current < self.token[1]:
+                return self.token[0]
+            lock.seek(0)
+            if current.timestamp() < float(lock.read() or 0):
+                raise DataError('KIS 시세 토큰 발급 재시도 대기')
+            lock.seek(0)
+            lock.truncate()
+            lock.write(str(current.timestamp() + 65))
+            lock.flush()
+            return self.issue_token(current)
+
+    def issue_token(self, current):
         value = self.read('/oauth2/tokenP', {'Content-Type': 'application/json'}, json.dumps(dict(
             grant_type='client_credentials', appkey=self.key, appsecret=self.secret)).encode())
         token = value.get('access_token')
@@ -95,19 +115,27 @@ class KisMarket:
         temp.replace(self.token_path)
         return token
 
-    def quotes(self, endpoint, tr_id, params):
+    def invalidate_token(self, token):
+        self.token = None
+        with self.token_path.with_suffix('.lock').open('a', encoding='utf-8') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            cached = self.cached_token()
+            if cached and cached[0] == token:
+                self.token_path.unlink(missing_ok=True)
+
+    def quotes(self, endpoint, tr_id, params, prefix=QUOTATIONS):
         token = self.authenticate()
         try:
-            payload = self.read(QUOTATIONS + endpoint + '?' + parse.urlencode(params), {
+            payload = self.read(prefix + endpoint + '?' + parse.urlencode(params), {
                 'Authorization': 'Bearer ' + token, 'appkey': self.key, 'appsecret': self.secret,
                 'tr_id': tr_id, 'custtype': 'P', 'Accept': 'application/json'})
         except DataError as exc:
             if str(exc) == 'KIS HTTP 401':
-                self.token = None
+                self.invalidate_token(token)
             raise
         if payload.get('rt_cd') != '0':
             if payload.get('msg_cd') in {'EGW00123', 'EGW00121'}:
-                self.token = None
+                self.invalidate_token(token)
             raise DataError('KIS 시세 요청 거부')
         return payload
 
@@ -209,4 +237,62 @@ class KisMarket:
                 continue
         if not candidates or received >= end:
             raise DataError('15초 이내 KRX 정규장 체결 시세 없음')
+        return base, max(candidates, key=lambda tick: tick.at)
+
+
+class KisNasdaqMarket(KisMarket):
+    def __init__(self, symbol, token_path, krw_per_usd):
+        super().__init__(symbol, token_path)
+        self.krw_per_usd = positive(krw_per_usd)
+        self.identity = 'DNAS' + symbol
+
+    def overseas(self, endpoint, tr_id, **params):
+        query = dict(AUTH='', EXCD='NAS', SYMB=self.symbol, **params)
+        return self.quotes(endpoint, tr_id, query, prefix=OVERSEAS_QUOTATIONS)
+
+    def calendar(self, day):
+        window = (day + timedelta(days=offset) for offset in range(14))
+        return {session: session.weekday() < 5 and session not in NASDAQ_2026_HOLIDAYS
+                for session in window if session.year == 2026}
+
+    def bars(self, start, end):
+        payload = self.overseas('dailyprice', 'HHDFS76240000', GUBN='0',
+                                BYMD=end.strftime('%Y%m%d'), MODP='0')
+        if (payload.get('output1') or {}).get('rsym') != self.identity:
+            raise DataError('KIS NASDAQ 일봉 종목 미확인')
+        rows = {}
+        try:
+            for row in payload['output2']:
+                session = datetime.strptime(row['xymd'], '%Y%m%d').date()
+                if not start <= session <= end or Decimal(row.get('tvol') or '0') <= 0:
+                    continue
+                if session in rows:
+                    raise ValueError('duplicate daily row')
+                rows[session] = positive(row['clos']) * self.krw_per_usd
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise DataError('KIS NASDAQ 종가 응답 형식 오류') from None
+        return rows
+
+    def live(self, day, start, end):
+        quote = self.overseas('price', 'HHDFS00000300')
+        try:
+            base = positive(quote['output']['base']) * self.krw_per_usd
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise DataError('KIS NASDAQ 전일 기준가 미확인') from None
+        trades = self.overseas('inquire-ccnl', 'HHDFS76200300', TDAY='1', KEYB='')
+        if (trades.get('output1') or {}).get('rsym') != self.identity or not isinstance(trades.get('output2'), list):
+            raise DataError('KIS NASDAQ 체결 응답 종목 또는 형식 오류')
+        received = now()
+        candidates = []
+        for row in trades['output2']:
+            try:
+                at = datetime.combine(received.date(), time.fromisoformat(row['khms']), KST)
+                if at > received:
+                    at -= timedelta(days=1)
+                if start <= at < end and received - at <= timedelta(seconds=15):
+                    candidates.append(Tick(at, positive(row['last']) * self.krw_per_usd, positive(row['evol'])))
+            except (KeyError, TypeError, ValueError, InvalidOperation):
+                continue
+        if not candidates or received >= end:
+            raise DataError('15초 이내 NASDAQ 정규장 체결 시세 없음')
         return base, max(candidates, key=lambda tick: tick.at)

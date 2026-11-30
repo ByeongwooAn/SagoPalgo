@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from market import DataError, KST, KisMarket
+from market import DataError, KST, NEW_YORK, KisMarket, KisNasdaqMarket
 from strategy import Costs, Tick, apply_tick, day_state, initial_state
 from worker import Trial
 
@@ -151,6 +151,48 @@ class FakeMarket:
 
 
 class Integration(unittest.TestCase):
+    def test_nasdaq_trades_keep_the_same_session_across_korea_midnight(self):
+        market = object.__new__(KisNasdaqMarket)
+        market.krw_per_usd, market.identity = D(1500), 'DNASNVDA'
+        market.overseas = lambda endpoint, *_args, **_kwargs: (
+            {'output': {'base': '120.50'}} if endpoint == 'price' else {
+                'output1': {'rsym': 'DNASNVDA'},
+                'output2': [{'khms': '235959', 'last': '118.25', 'evol': '3'}]})
+        day = date(2026, 11, 30)
+        opening = datetime(2026, 11, 30, 9, 30, tzinfo=NEW_YORK)
+        closing = opening.replace(hour=16, minute=0)
+        with patch('market.now', return_value=datetime(2026, 12, 1, 0, 0, 3, tzinfo=KST)):
+            base, tick = market.live(day, opening, closing)
+        self.assertEqual(tick.at, datetime(2026, 11, 30, 23, 59, 59, tzinfo=KST))
+        self.assertEqual(tick.price, D('177375'))
+        self.assertEqual(base, D('180750'))
+        self.assertFalse(market.is_open(date(2026, 11, 26)))
+        self.assertTrue(market.is_open(date(2026, 11, 27)))
+
+    def test_nasdaq_worker_uses_exchange_dates_and_separate_krw_ledger(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = date(2026, 11, 30)
+            cfg = root / 'test.json'
+            cfg.write_text(json.dumps(dict(id='test-nvda', symbol='NVDA', name='엔비디아',
+                market='NASDAQ', krw_per_usd='1500', cash='1000000', order_amount='100000',
+                fee_bps='5', sell_tax_bps='20', sessions={str(target): ['09:30', '16:00']})), encoding='utf-8')
+            clock = [datetime(2026, 11, 30, 23, 29, tzinfo=KST)]
+            market = FakeMarket(clock)
+            run = Trial(cfg, root / 'state', root / 'reports', lambda *_: market,
+                        lambda: clock[0], sma_start=target)
+            self.addCleanup(run.lock.close)
+            self.assertEqual(run.step(), '대기')
+            clock[0] = datetime(2026, 12, 1, 0, 1, tzinfo=KST)
+            self.assertEqual(run.step(), '정규장 관측')
+            self.assertIn(str(target), run.state['days'])
+            self.assertNotIn('2026-12-01', run.state['days'])
+            clock[0] = datetime(2026, 12, 1, 6, 2, tzinfo=KST)
+            market.close_price = D('940000')
+            self.assertEqual(run.step(), '종료')
+            report = root / 'reports/test-nvda/daily/2026-11-30.md'
+            self.assertIn('고정 환율 1 USD = 1,500.00원', report.read_text(encoding='utf-8'))
+
     def test_restart_retains_pending_and_emits_daily_and_final_reports(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

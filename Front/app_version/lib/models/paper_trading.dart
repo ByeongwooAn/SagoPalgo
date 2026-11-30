@@ -178,8 +178,12 @@ class AutomatedPaperSnapshot {
   AutomatedPaperSnapshot.fromJson(
     Map<String, dynamic> json, {
     required this.online,
-  }) : stockCode = json['stockCode'] as String,
+    this.runs = const [],
+  }) : runId = json['runId'] as String?,
+       stockCode = json['stockCode'] as String,
        stockName = json['stockName'] as String,
+       market = json['market'] as String? ?? 'KRX',
+       krwPerUsd = _optionalDouble(json['krwPerUsd']),
        status = json['status'] as String,
        publishedAt = DateTime.parse(json['publishedAt'] as String),
        lastMarketAt = DateTime.tryParse(json['lastMarketAt'] as String? ?? ''),
@@ -200,8 +204,12 @@ class AutomatedPaperSnapshot {
            .map(AutomatedPaperDay.fromJson)
            .toList();
 
+  final String? runId;
+  final List<AutomatedPaperRun> runs;
   final String stockCode;
   final String stockName;
+  final String market;
+  final double? krwPerUsd;
   final String status;
   final DateTime publishedAt;
   final DateTime? lastMarketAt;
@@ -212,6 +220,19 @@ class AutomatedPaperSnapshot {
   final int fillCount;
   final List<AutomatedPaperFill> fills;
   final List<AutomatedPaperDay> closedDays;
+}
+
+class AutomatedPaperRun {
+  AutomatedPaperRun.fromJson(Map<String, dynamic> json)
+    : runId = json['runId'] as String,
+      stockCode = json['stockCode'] as String,
+      stockName = json['stockName'] as String,
+      market = json['market'] as String;
+
+  final String runId;
+  final String stockCode;
+  final String stockName;
+  final String market;
 }
 
 class AutomatedPaperEntry {

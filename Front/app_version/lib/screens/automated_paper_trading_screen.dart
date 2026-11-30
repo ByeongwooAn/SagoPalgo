@@ -24,6 +24,7 @@ class _AutomatedPaperTradingScreenState
     extends State<AutomatedPaperTradingScreen> {
   late final Timer _poll;
   AutomatedPaperSnapshot? _snapshot;
+  String? _selectedRun;
   bool _loading = false;
   bool _failed = false;
 
@@ -44,7 +45,9 @@ class _AutomatedPaperTradingScreenState
     if (_loading) return;
     setState(() => _loading = true);
     try {
-      final next = await widget.repository.fetchAutomatedSnapshot();
+      final next = await widget.repository.fetchAutomatedSnapshot(
+        runId: _selectedRun,
+      );
       if (!mounted) return;
       setState(() {
         _snapshot = next;
@@ -85,6 +88,10 @@ class _AutomatedPaperTradingScreenState
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (snapshot.runs.length > 1) ...[
+                          _runSelector(snapshot),
+                          const SizedBox(height: 12),
+                        ],
                         AdaptiveColumns(
                           first: _portfolio(snapshot),
                           second: _entry(snapshot),
@@ -100,6 +107,28 @@ class _AutomatedPaperTradingScreenState
     );
   }
 
+  Widget _runSelector(AutomatedPaperSnapshot snapshot) => Align(
+    alignment: Alignment.centerLeft,
+    child: DropdownButton<String>(
+      value: snapshot.runId,
+      hint: const Text('모의매매 종목 선택'),
+      items: [
+        for (final run in snapshot.runs)
+          DropdownMenuItem(
+            value: run.runId,
+            child: Text('${run.stockName} (${run.stockCode}) · ${run.market}'),
+          ),
+      ],
+      onChanged: _loading
+          ? null
+          : (run) {
+              if (run == null) return;
+              _selectedRun = run;
+              _refresh();
+            },
+    ),
+  );
+
   Widget _portfolio(AutomatedPaperSnapshot snapshot) {
     final portfolio = snapshot.portfolio;
     final online = snapshot.online && !_failed;
@@ -113,7 +142,9 @@ class _AutomatedPaperTradingScreenState
           const TextBody('가격 규칙 · 가상 체결'),
         ],
       ),
-      TextBody('장 마감 종료 ${snapshot.endDate}'),
+      TextBody('${snapshot.market} 종료 거래일 ${snapshot.endDate}'),
+      if (snapshot.krwPerUsd case final fx?)
+        TextBody('원화 환산 모의 잔고 · 1 USD = ${_won(fx)} 고정'),
       TextBody(
         '순자산 ${_won(portfolio.netAsset)} · 시작 현금 ${_won(portfolio.initialCash)}',
       ),
