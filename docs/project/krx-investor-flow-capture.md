@@ -24,7 +24,9 @@ Windows에서 `AI/ai-server`를 작업 디렉터리로 사용합니다. CLI는 K
 .\.venv\Scripts\python.exe -m app.replay.krx_investor_flow_capture audit --date 2026-11-27
 ```
 
-`calendar`는 당일 시장 달력을 확인하고 `audit`은 네트워크 없이 해당 거래일의 수신 원문 해시와 가용 여부를 재검증합니다. `close`와 `next-day`는 표의 시작 시각부터 마감 전까지만 실행할 수 있습니다. 기본 샌드박스에서 KIS 도메인 DNS가 제한되어 네트워크 권한이 필요합니다.
+`calendar`는 당일 시장 달력을 확인하고 `audit`은 네트워크 없이 해당 거래일의 수신 원문 해시와 가용 여부를 재검증합니다. 평일의 `close`가 20:10 KST 전에 시작되면 그 시각까지 대기한 뒤 시장 달력 확인과 인증을 시작합니다. 대기에서 돌아왔을 때 이미 20:15에 도달했으면 KIS에 접속하지 않고 종료합니다. `close`와 `next-day`의 수급 요청은 표의 관측 창을 따릅니다. 기본 샌드박스에서 KIS 도메인 DNS가 제한되어 네트워크 권한이 필요합니다.
+
+KIS 저장 달력에서 확인한 다음 개장일은 2026-11-30입니다. 11월 30일 저녁과 12월 1일 아침 예약 뒤 `audit --date 2026-11-30`으로 두 종목의 `close`·`nextDay` 수신 시각과 원문 해시, `commonByCutoff`, `changedFields`를 확인합니다.
 
 ## 2026-11-27 준비 검증
 
