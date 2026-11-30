@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 from time import sleep
 
-from market import DataError, KST, KisMarket, now
+from market import DataError, KST, NEW_YORK, KisMarket, KisNasdaqMarket, now
 from reports import dashboard, publish
 from strategy import (Costs, D, PREVIOUS_CLOSE_RULE, SMA_RULE, apply_tick, day_state,
                       finish_order, initial_state, mark_risk)
@@ -39,7 +39,7 @@ def atomic_write(path, string, durable=False):
 
 
 class Trial:
-    def __init__(self, config_path, storage, reports, market_factory=KisMarket, clock=now, sma_start=None):
+    def __init__(self, config_path, storage, reports, market_factory=None, clock=now, sma_start=None):
         raw = config_path.read_bytes()
         self.config = json.loads(raw)
         cfg = self.config
@@ -50,10 +50,14 @@ class Trial:
         self.start_cash = D(cfg['cash'])
         self.order_amount = D(cfg['order_amount'])
         self.costs = Costs(D(cfg['fee_bps']), D(cfg['sell_tax_bps']))
+        self.market_name = cfg.get('market', 'KRX')
+        if self.market_name not in {'KRX', 'NASDAQ'}:
+            raise ValueError('지원하지 않는 모의매매 시장입니다.')
+        self.zone = NEW_YORK if self.market_name == 'NASDAQ' else KST
         self.sessions = {}
         for key, times in cfg['sessions'].items():
             day = date.fromisoformat(key)
-            opening, closing = (datetime.combine(day, time.fromisoformat(t), KST) for t in times)
+            opening, closing = (datetime.combine(day, time.fromisoformat(t), self.zone) for t in times)
             if opening >= closing:
                 raise ValueError('잘못된 모의실험 세션입니다.')
             self.sessions[day] = (opening, closing)
@@ -77,7 +81,13 @@ class Trial:
             self.state = initial_state(self.start_cash, self.clock())
             self.state['config_sha256'] = self.fingerprint
             self.save()
-        self.market = market_factory(cfg['symbol'], storage / 'kis-token.json')
+        token_path = storage / 'kis-token.json'
+        if market_factory is not None:
+            self.market = market_factory(cfg['symbol'], token_path)
+        elif self.market_name == 'NASDAQ':
+            self.market = KisNasdaqMarket(cfg['symbol'], token_path, cfg['krw_per_usd'])
+        else:
+            self.market = KisMarket(cfg['symbol'], token_path)
         self.last_close_attempt = {}
         self.last_issue = None
         self.last_status = None
@@ -147,11 +157,11 @@ class Trial:
             daily['gaps'].append([previous.isoformat(), tick.at.isoformat()])
         if daily['first'] is None:
             daily['first'] = tick.at.isoformat()
-            LOG.info('%s 첫 시세 확인 KIS KRX %s원 공급자 %s', day, tick.price, tick.at.isoformat())
+            LOG.info('%s 첫 시세 확인 KIS %s %s원 공급자 %s', day, self.market_name, tick.price, tick.at.isoformat())
         if self.last_issue:
-            LOG.info('KRX 정규장 시세 수신 재개')
+            LOG.info('%s 정규장 시세 수신 재개', self.market_name)
             self.last_issue = None
-        daily['last'] = tick.at.isoformat()
+        daily['last'] = tick.at.astimezone(KST).isoformat()
         daily['last_price'] = str(tick.price)
         daily['observations'] += 1
         before = len(daily['events'])
@@ -165,11 +175,11 @@ class Trial:
     def capture_close(self, day, opening, closing, at):
         daily = day_state(self.state, day)
         if daily['close'] is None:
-            finish_order(self.state, daily, closing, '정규장 종료로 잔량 취소')
+            finish_order(self.state, daily, closing.astimezone(KST), '정규장 종료로 잔량 취소')
             start = datetime.fromisoformat(self.state['started'])
             last = datetime.fromisoformat(daily['last']) if daily['last'] else max(start, opening)
             if closing - last > timedelta(seconds=GAP_SECONDS):
-                daily['gaps'].append([last.isoformat(), closing.isoformat()])
+                daily['gaps'].append([last.astimezone(KST).isoformat(), closing.astimezone(KST).isoformat()])
             daily['close'] = {key: self.state[key] for key in ('cash', 'quantity', 'cost', 'realized')}
             daily['close'].update(price=None, asof=None)
             self.save()
@@ -183,7 +193,7 @@ class Trial:
             if self.verify_session(day, daily):
                 price = self.market.close(day)
                 if price is None:
-                    raise DataError('날짜가 일치하는 KRX 일봉 종가 미수신')
+                    raise DataError(f'날짜가 일치하는 {self.market_name} 일봉 종가 미수신')
                 mark.update(price=str(price), asof=self.clock().isoformat())
                 if day == at.date() and not self.state['hold']:
                     mark_risk(self.state, price, self.costs)
@@ -193,7 +203,7 @@ class Trial:
         self.save()
 
     def step(self):
-        at = self.clock()
+        at = self.clock().astimezone(self.zone)
         for day, (opening, closing) in sorted(self.sessions.items()):
             if at >= closing + timedelta(minutes=2):
                 self.capture_close(day, opening, closing, at)
@@ -211,7 +221,7 @@ class Trial:
             elif closing <= at < closing + timedelta(minutes=2):
                 status = '장 마감 자료 대기'
         day = self.state['days'].get(str(at.date()), {})
-        current = dict(status=status, asof=at.isoformat(), last_market_at=day.get('last'),
+        current = dict(status=status, asof=at.astimezone(KST).isoformat(), last_market_at=day.get('last'),
                        observed=day.get('observations', 0), last_issue=self.last_issue,
                        pending=self.state['pending'] is not None, hold=self.state['hold'])
         atomic_write(self.report_path / 'status.json', json.dumps(current, ensure_ascii=False, indent=2) + '\n')

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:app_version/repositories/spring_paper_trading_repository.dart';
+import 'package:app_version/screens/automated_paper_trading_screen.dart';
 import 'package:app_version/screens/paper_trading_screen.dart';
 
 void main() {
@@ -79,6 +80,64 @@ void main() {
     );
     expect(await repository.fetchAutomatedSnapshot(), isNull);
   });
+
+  testWidgets(
+    'selects a Nasdaq trial and shows its fixed currency conversion',
+    (tester) async {
+      const apple = '2026-11-30-aapl';
+      final requests = <String?>[];
+      final repository = SpringPaperTradingRepository(
+        accessToken: 'test',
+        config: ApiConfig(baseUrl: 'https://example.test'),
+        client: MockClient((request) async {
+          final selected = request.url.queryParameters['runId'];
+          requests.add(selected);
+          final data = _dashboard(online: true);
+          final snapshot = data['snapshot']! as Map<String, Object>;
+          snapshot['runId'] = selected ?? '2026-11-27-000660';
+          data['runs'] = [
+            {
+              'runId': '2026-11-27-000660',
+              'stockCode': '000660',
+              'stockName': 'SK하이닉스',
+              'market': 'KRX',
+            },
+            {
+              'runId': apple,
+              'stockCode': 'AAPL',
+              'stockName': '애플',
+              'market': 'NASDAQ',
+            },
+          ];
+          if (selected == apple) {
+            snapshot.addAll({
+              'stockCode': 'AAPL',
+              'stockName': '애플',
+              'market': 'NASDAQ',
+              'krwPerUsd': '1500',
+            });
+          }
+          return http.Response(
+            jsonEncode({'success': true, 'data': data}),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: AutomatedPaperTradingScreen(repository: repository)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DropdownButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('애플 (AAPL) · NASDAQ').last);
+      await tester.pumpAndSettle();
+      expect(requests, [null, apple]);
+      expect(find.text('애플 (AAPL)'), findsOneWidget);
+      expect(find.text('원화 환산 모의 잔고 · 1 USD = 1,500원 고정'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
 
 Map<String, Object> _dashboard({required bool online}) => {

@@ -26,10 +26,15 @@ class SpringPaperTradingRepository
   final http.Client client;
 
   @override
-  Future<AutomatedPaperSnapshot?> fetchAutomatedSnapshot() async {
+  Future<AutomatedPaperSnapshot?> fetchAutomatedSnapshot({
+    String? runId,
+  }) async {
+    final endpoint = Uri.parse('${config.paperTradingBaseUrl}/automated');
     final response = await client
         .get(
-          Uri.parse('${config.paperTradingBaseUrl}/automated'),
+          runId == null
+              ? endpoint
+              : endpoint.replace(queryParameters: {'runId': runId}),
           headers: _headers(),
         )
         .timeout(const Duration(seconds: 10));
@@ -38,6 +43,10 @@ class SpringPaperTradingRepository
     return AutomatedPaperSnapshot.fromJson(
       data['snapshot'] as Map<String, dynamic>,
       online: data['online'] == true,
+      runs: ((data['runs'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(AutomatedPaperRun.fromJson)
+          .toList(),
     );
   }
 

@@ -33,7 +33,7 @@ abstract interface class UsPaperTradingRepository {
 }
 
 abstract interface class AutomatedPaperTradingRepository {
-  Future<AutomatedPaperSnapshot?> fetchAutomatedSnapshot();
+  Future<AutomatedPaperSnapshot?> fetchAutomatedSnapshot({String? runId});
 }
 
 class PaperTradingRepositoryException implements Exception {
