@@ -38,6 +38,14 @@ def window(phase, target):
     return tuple(datetime.combine(local_date, value, KST) for value in WINDOWS[phase])
 
 
+def wait_until(target_time, clock, sleeper):
+    current = clock()
+    while (remaining := (target_time - current).total_seconds()) > 0:
+        sleeper(min(remaining, 20))
+        current = clock()
+    return current
+
+
 def connection():
     names = ("SAGOPALGO_KIS_BASE_URL", "SAGOPALGO_KIS_APP_KEY", "SAGOPALGO_KIS_APP_SECRET")
     settings = {name: os.getenv(name) for name in names}
@@ -186,6 +194,8 @@ def run(phase, root, cache, factory=connection, clock=now, sleeper=sleep):
     if phase == "close" and target.weekday() >= 5:
         return {"targetDate": target.isoformat(), "status": "WEEKEND"}
     begin, start, deadline = window(phase, target)
+    if phase == "close" and current < begin:
+        current = wait_until(begin, clock, sleeper)
     if not begin <= current < deadline:
         raise ResearchError("FLOW_OUTSIDE_CAPTURE_WINDOW")
     if phase == "next-day" and not any(available(folder, "close", target, code) for code in TICKERS):
@@ -205,8 +215,7 @@ def run(phase, root, cache, factory=connection, clock=now, sleeper=sleep):
             if not opened:
                 return {"targetDate": target.isoformat(), "status": "CLOSED"}
         transport.authenticate()
-        while (seconds := (start - clock()).total_seconds()) > 0:
-            sleeper(min(seconds, 20))
+        wait_until(start, clock, sleeper)
         for code in pending:
             capture(folder, phase, target, code, transport, clock)
         output = audit(folder, target)

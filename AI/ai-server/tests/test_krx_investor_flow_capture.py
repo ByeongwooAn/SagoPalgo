@@ -41,6 +41,40 @@ class Transport:
         return 200, self.raw, self.clock()
 
 
+def test_early_close_waits_before_connecting_and_saves_both_receipts(tmp_path, monkeypatch):
+    begin, start, _ = flow.window("close", TRADING_DAY)
+    clock = Clock(begin - timedelta(minutes=4, seconds=31))
+    transport = Transport(clock, body())
+    (tmp_path / "receipt.json").write_text("{}")
+    monkeypatch.setattr(flow, "open_day", lambda *args: (True, tmp_path))
+
+    def connect():
+        assert clock() == begin
+        return transport
+
+    result = flow.run("close", tmp_path, tmp_path, connect, clock, clock.sleep)
+
+    assert result["status"] == "CAPTURED"
+    assert result["commonByCutoff"]
+    for index, code in enumerate(flow.TICKERS, start=1):
+        assert result["tickers"][code]["close"]["receivedAt"] == (start + timedelta(seconds=index)).isoformat()
+
+
+def test_early_close_skips_network_if_wait_resumes_at_cutoff(tmp_path):
+    begin, _, deadline = flow.window("close", TRADING_DAY)
+    clock = Clock(begin - timedelta(minutes=5))
+
+    def resume_at_cutoff(seconds):
+        clock.current = deadline
+
+    def connect():
+        pytest.fail("unexpected network call after cutoff")
+
+    with pytest.raises(flow.ResearchError, match="FLOW_OUTSIDE_CAPTURE_WINDOW"):
+        flow.run("close", tmp_path, tmp_path, connect, clock, resume_at_cutoff)
+    assert not (tmp_path / TRADING_DAY.isoformat()).exists()
+
+
 def test_close_uses_receipt_time_and_excludes_late_second_symbol(tmp_path, monkeypatch):
     clock = Clock(flow.window("close", TRADING_DAY)[0])
     transport = Transport(clock, body(), {"005930": 1, "000660": 30})
