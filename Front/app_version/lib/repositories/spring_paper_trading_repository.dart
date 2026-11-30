@@ -51,6 +51,45 @@ class SpringPaperTradingRepository
   }
 
   @override
+  Future<AutomatedPaperReportIndex> fetchAutomatedReportIndex({
+    required String? runId,
+    required bool shared,
+  }) async => AutomatedPaperReportIndex.fromJson(
+    await _automatedReportRequest('', runId: runId, shared: shared),
+  );
+
+  @override
+  Future<String> fetchAutomatedReport(
+    String reportId, {
+    required String? runId,
+    required bool shared,
+  }) async {
+    final data = await _automatedReportRequest(
+      '/${Uri.encodeComponent(reportId)}',
+      runId: runId,
+      shared: shared,
+    );
+    return data['markdown'] as String;
+  }
+
+  Future<Map<String, dynamic>> _automatedReportRequest(
+    String path, {
+    required String? runId,
+    required bool shared,
+  }) async {
+    final endpoint =
+        Uri.parse(
+          '${config.paperTradingBaseUrl}/automated/reports$path',
+        ).replace(
+          queryParameters: {if (shared) 'shared': 'true' else 'runId': ?runId},
+        );
+    final response = await client
+        .get(endpoint, headers: _headers())
+        .timeout(const Duration(seconds: 10));
+    return _responseData(response) as Map<String, dynamic>;
+  }
+
+  @override
   Future<PaperTradingSnapshot> fetchUsSnapshot() => _usRequest('GET', '/us');
 
   @override
