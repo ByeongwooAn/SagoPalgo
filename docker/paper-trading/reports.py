@@ -44,6 +44,16 @@ def daily_report(config, day, daily, totals, change, state):
     if config.get('market') == 'NASDAQ':
         info[2] = f"- 실행 `{config['id']}` · NASDAQ 현지 거래일 · 체결 시각 KST · {status}"
         info.insert(3, f"- 원화 환산 모의 원장 · 고정 환율 1 USD = {money(config['krw_per_usd'])}")
+    if state.get('shared_from') and day >= state['shared_from']:
+        for index, line in enumerate(info):
+            if line.startswith('- 마감 현금 '):
+                flow = D(mark['cash']) - D(config['cash'])
+                info[index] = f"- 종목 누적 거래 현금흐름 {money(flow)} · 보유 {number(mark['quantity'])}주 · 남은 매입원가 {money(mark['cost'])}"
+            elif line.startswith('- 마감 순자산 '):
+                contribution = None if totals['equity'] is None else totals['equity'] - D(config['cash'])
+                info[index] = f"- 종목 누적 순손익 기여 {money(contribution)} · 누적 실현손익 {money(mark['realized'])}"
+            elif line.startswith('일일 순손익'):
+                info[index] = '일일 순손익은 해당 종목의 현금흐름과 보유분 평가를 합한 순손익 기여의 변화입니다. 공유 계좌 현금은 앱 또는 공유 계좌 요약에서 확인합니다.'
     if daily.get('entry_average') is not None:
         average = D(daily['entry_average'])
         threshold = min(average * SMA_CUT, D(daily['prior']))
@@ -55,8 +65,9 @@ def daily_report(config, day, daily, totals, change, state):
     for event in daily['events']:
         side = '매수' if event['side'] == 'BUY' else '매도'
         info += [f"### 주문 {event['id']} {side} {event['kind']}", '', f"- KIS 체결 관측 또는 상태 변경 시각 `{event['at']}`"]
-        if event['kind'] in {'신호', '체결'}:
-            info += [f"- 근거 {event['rule']} · 기준 {money(event['basis'])} · 조건 경계 {money(event['threshold'])} · 관측값 {money(event['observed'])}"]
+        if event['kind'] in {'신호', '체결', '주문 등록'}:
+            boundary = f" · 조건 경계 {money(event['threshold'])}" if event['threshold'] is not None else ''
+            info += [f"- 근거 {event['rule']} · 기준 {money(event['basis'])}{boundary} · 관측값 {money(event['observed'])}"]
         if event['kind'] == '체결':
             info += [f"- 결과 {money(event['price'])} × {number(event['quantity'])}주 · 총거래대금 {money(event['gross'])} · 수수료 {money(event['fee'])} · 매도 비용 {money(event['tax'])}",
                 f"- 원장 반영 {money(event['change'])} · 실현손익 {money(event['realized'])} · 잔고 {money(event['cash'])} 및 {number(event['held'])}주"]
@@ -122,6 +133,9 @@ def publish(folder, state, config, costs, finished, write):
         '| --- | ---: | ---: | ---: | ---: | ---: |']
     if config.get('market') == 'NASDAQ':
         lines.insert(3, f"- 원화 환산 모의 원장 · 고정 환율 1 USD = {money(config['krw_per_usd'])}")
+    if state.get('shared_from'):
+        lines = [line.replace('가상 시작 현금', '종목 비교 기준 자본').replace('마감 순자산', '종목 비교 기준 마감 자산')
+                 .replace('마감 현금', '종목 비교 기준 마감 현금') for line in lines]
     for day, daily, values, change in summaries:
         lines += [f"| [{day}](daily/{day}.md) | {daily['observations']:,} | {values['buy']} | {values['sell']} | {money(change)} | {money(values['equity'])} |"]
     update(folder / 'final.md', '\n'.join(lines) + '\n')

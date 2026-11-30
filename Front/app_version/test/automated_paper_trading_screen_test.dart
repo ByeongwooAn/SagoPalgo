@@ -81,6 +81,62 @@ void main() {
     expect(await repository.fetchAutomatedSnapshot(), isNull);
   });
 
+  testWidgets('shows shared cash and a manual fill without a price threshold', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1150, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repository = SpringPaperTradingRepository(
+      accessToken: 'test',
+      config: ApiConfig(baseUrl: 'https://example.test'),
+      client: MockClient((_) async {
+        final data = _dashboard(online: true);
+        final snapshot = data['snapshot']! as Map<String, Object>;
+        snapshot['sharedAccount'] = {
+          'availableCash': '400113.82',
+          'reservedCash': '200000',
+          'seedOrder': {
+            'id': 1,
+            'status': 'FILLED',
+            'budget': '100000',
+            'requestedAt': '2026-11-30T15:05:08+09:00',
+            'spent': '99926.7',
+            'filled': '0.0833',
+          },
+        };
+        snapshot['fills'] = [
+          {
+            'id': 1,
+            'at': '2026-11-30T15:05:10+09:00',
+            'side': 'BUY',
+            'rule': '요청에 따른 최초 모의매수',
+            'threshold': null,
+            'price': '1199000',
+            'quantity': '0.0833',
+            'fee': '50',
+            'tax': '0',
+            'realized': '0',
+          },
+        ];
+        return http.Response(
+          jsonEncode({'success': true, 'data': data}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: AutomatedPaperTradingScreen(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('주문 가능 400,114원 · 예약 200,000원'), findsOneWidget);
+    expect(find.text('주문 1 · 체결 완료 · 예산 100,000원'), findsOneWidget);
+    expect(find.text('요청에 따른 최초 모의매수'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'selects a Nasdaq trial and shows its fixed currency conversion',
     (tester) async {

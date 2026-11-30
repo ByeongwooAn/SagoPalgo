@@ -194,6 +194,11 @@ class AutomatedPaperSnapshot {
        portfolio = AutomatedPaperPortfolio.fromJson(
          json['portfolio'] as Map<String, dynamic>,
        ),
+       sharedAccount = json['sharedAccount'] is Map<String, dynamic>
+           ? AutomatedPaperSharedAccount.fromJson(
+               json['sharedAccount'] as Map<String, dynamic>,
+             )
+           : null,
        fillCount = _readInt(json['fillCount']),
        fills = (json['fills'] as List)
            .cast<Map<String, dynamic>>()
@@ -217,9 +222,40 @@ class AutomatedPaperSnapshot {
   final bool online;
   final AutomatedPaperEntry entry;
   final AutomatedPaperPortfolio portfolio;
+  final AutomatedPaperSharedAccount? sharedAccount;
   final int fillCount;
   final List<AutomatedPaperFill> fills;
   final List<AutomatedPaperDay> closedDays;
+}
+
+class AutomatedPaperSharedAccount {
+  AutomatedPaperSharedAccount.fromJson(Map<String, dynamic> json)
+    : availableCash = _readDouble(json['availableCash']),
+      reservedCash = _readDouble(json['reservedCash']),
+      seedOrder = AutomatedPaperSeedOrder.fromJson(
+        json['seedOrder'] as Map<String, dynamic>,
+      );
+
+  final double availableCash;
+  final double reservedCash;
+  final AutomatedPaperSeedOrder seedOrder;
+}
+
+class AutomatedPaperSeedOrder {
+  AutomatedPaperSeedOrder.fromJson(Map<String, dynamic> json)
+    : id = _readInt(json['id']),
+      status = json['status'] as String,
+      requestedAt = DateTime.parse(json['requestedAt'] as String),
+      budget = _readDouble(json['budget']),
+      spent = _readDouble(json['spent']),
+      filled = _readDouble(json['filled']);
+
+  final int id;
+  final String status;
+  final DateTime requestedAt;
+  final double budget;
+  final double spent;
+  final double filled;
 }
 
 class AutomatedPaperRun {
@@ -279,7 +315,7 @@ class AutomatedPaperFill {
       at = DateTime.parse(json['at'] as String),
       side = json['side'] as String,
       rule = json['rule'] as String,
-      threshold = _readDouble(json['threshold']),
+      threshold = _optionalDouble(json['threshold']),
       price = _readDouble(json['price']),
       quantity = _readDouble(json['quantity']),
       costs = _readDouble(json['fee']) + _readDouble(json['tax']),
@@ -289,7 +325,7 @@ class AutomatedPaperFill {
   final DateTime at;
   final String side;
   final String rule;
-  final double threshold;
+  final double? threshold;
   final double price;
   final double quantity;
   final double costs;

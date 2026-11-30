@@ -13,6 +13,7 @@ from time import sleep
 
 from market import DataError, KST, NEW_YORK, KisMarket, KisNasdaqMarket, now
 from reports import dashboard, publish
+from shared_account import SharedAccount
 from strategy import (Costs, D, PREVIOUS_CLOSE_RULE, SMA_RULE, apply_tick, day_state,
                       finish_order, initial_state, mark_risk)
 
@@ -73,14 +74,19 @@ class Trial:
         self.state_path = self.folder / 'ledger.json'
         self.lock = (self.folder / 'worker.lock').open('a')
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if self.state_path.exists():
+        account = SharedAccount(storage)
+        shared_state = account.load(trial_id)
+        self.account = account if shared_state is not None else None
+        if shared_state is not None:
+            self.state = shared_state
+        elif self.state_path.exists():
             self.state = json.loads(self.state_path.read_text(encoding='utf-8'))
-            if self.state.get('config_sha256') != self.fingerprint:
-                raise ValueError('기존 가상 원장의 실행 설정이 다릅니다. 새 실행 식별자가 필요합니다.')
         else:
             self.state = initial_state(self.start_cash, self.clock())
             self.state['config_sha256'] = self.fingerprint
             self.save()
+        if self.state.get('config_sha256') != self.fingerprint:
+            raise ValueError('기존 가상 원장의 실행 설정이 다릅니다. 새 실행 식별자가 필요합니다.')
         token_path = storage / 'kis-token.json'
         if market_factory is not None:
             self.market = market_factory(cfg['symbol'], token_path)
@@ -92,7 +98,11 @@ class Trial:
         self.last_issue = None
         self.last_status = None
 
-    def save(self):
+    def save(self, change=None):
+        if self.account is not None:
+            self.account.save(self.config['id'], self.state, change)
+        elif change is not None:
+            change(None)
         atomic_write(self.state_path, json.dumps(self.state, ensure_ascii=False, indent=2) + '\n', durable=True)
 
     def add_issue(self, daily, issue):
@@ -111,7 +121,9 @@ class Trial:
 
     def prepare_reference(self, day, daily):
         first_entry = not D(self.state['quantity']) and self.state['last_sale'] is None
-        need_sma = self.sma_applies(day) and first_entry
+        seed = self.state.get('seed_order')
+        seed_waiting = seed and seed['status'] in {'QUEUED', 'ACTIVE'}
+        need_sma = self.sma_applies(day) and first_entry and not seed_waiting
         rule = SMA_RULE if self.sma_applies(day) else PREVIOUS_CLOSE_RULE
         if daily.get('entry_rule', rule) != rule and daily['observations']:
             raise DataError('장중 최초 매수 규칙 변경 확인 필요')
@@ -165,12 +177,14 @@ class Trial:
         daily['last_price'] = str(tick.price)
         daily['observations'] += 1
         before = len(daily['events'])
-        mark_risk(self.state, tick.price, self.costs)
-        apply_tick(self.state, daily, tick, self.costs, self.order_amount)
-        mark_risk(self.state, tick.price, self.costs)
-        self.save()
+        self.save(lambda available: self.trade(daily, tick, available))
         for event in daily['events'][before:]:
             LOG.info('%s 주문 %s %s %s', day, event['id'], event['side'], event['kind'])
+
+    def trade(self, daily, tick, available):
+        mark_risk(self.state, tick.price, self.costs)
+        apply_tick(self.state, daily, tick, self.costs, self.order_amount, available)
+        mark_risk(self.state, tick.price, self.costs)
 
     def capture_close(self, day, opening, closing, at):
         daily = day_state(self.state, day)
@@ -210,6 +224,10 @@ class Trial:
         status = '대기'
         if at >= self.finish_at:
             status = '종료'
+            seed = self.state.get('seed_order')
+            if seed and seed['status'] == 'QUEUED':
+                seed['status'] = 'CANCELED'
+                self.save()
         elif at.date() in self.sessions:
             opening, closing = self.sessions[at.date()]
             if opening <= at < closing:
@@ -229,9 +247,15 @@ class Trial:
                              max(self.sessions))
         snapshot = dashboard(self.state, self.config, self.costs, current, reference_day,
                              self.sma_start, self.sma_applies(reference_day))
+        if self.account is not None:
+            shared = self.account.summary(self.config['id'])
+            snapshot['sharedAccount'] = shared
+            snapshot['portfolio'].update({key: shared[key] for key in ('initialCash', 'cash', 'netAsset')})
         atomic_write(self.report_path / 'dashboard.json', json.dumps(snapshot, ensure_ascii=False) + '\n')
         self.last_status = status
         publish(self.report_path, self.state, self.config, self.costs, at >= self.finish_at, atomic_write)
+        if self.account is not None:
+            self.account.publish_reports(self.config['id'], self.report_path.parent, atomic_write)
         return status
 
 

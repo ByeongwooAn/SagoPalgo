@@ -105,14 +105,36 @@ def finish_order(state, day, at, reason):
         return
     if order['side'] == 'BUY' and D(order['filled']) > 0:
         state['last_buy'] = str(D(order['gross']) / D(order['filled']))
+    if order.get('seed'):
+        seed = state['seed_order']
+        if D(order['filled']) > 0:
+            seed['status'] = 'FILLED' if reason == '주문 완료' else 'PARTIAL'
+        else:
+            seed['status'] = 'QUEUED' if reason == '정규장 종료로 잔량 취소' else 'CANCELED'
+        seed.update(filled=order['filled'], spent=order['spent'])
     day['events'].append(dict(kind=reason, id=order['id'], at=at.isoformat(), side=order['side'],
                               remaining=order['remaining']))
     state['pending'] = None
 
 
-def apply_tick(state, day, tick, costs, amount):
+def apply_tick(state, day, tick, costs, amount, buying_power=None):
     order = state['pending']
-    if order is not None and order['side'] == 'BUY':
+    seed = state.get('seed_order')
+    if order is None and seed and seed['status'] == 'QUEUED':
+        if tick.at < datetime.fromisoformat(seed['requested_at']):
+            return
+        price = str(tick.price)
+        order = dict(side='BUY', rule='요청에 따른 최초 모의매수', basis=price, threshold=None,
+                     observed=price, id=seed['id'], at=seed['requested_at'], price=price,
+                     budget=seed['budget'], remaining=None, filled='0', gross='0', spent='0', seed=True)
+        seed['status'] = 'ACTIVE'
+        state['pending'] = order
+        day['events'].append(dict(order, kind='주문 등록', at=tick.at.isoformat()))
+
+    if order is not None and order.get('seed'):
+        evidence = {key: order[key] for key in ('side', 'rule', 'basis', 'threshold')}
+        evidence['observed'] = str(tick.price)
+    elif order is not None and order['side'] == 'BUY':
         evidence = None
         if tick.price <= D(order['threshold']):
             evidence = {key: order[key] for key in ('side', 'rule', 'basis', 'threshold')}
@@ -123,7 +145,7 @@ def apply_tick(state, day, tick, costs, amount):
     if order is None:
         if evidence is None:
             return
-        budget = min(amount, D(state['cash']))
+        budget = min(amount, D(state['cash']) if buying_power is None else buying_power)
         if evidence['side'] == 'BUY' and not costs.affordable(budget, tick.price):
             day['issues']['가상 현금으로 최소 수량 매수 불가'] = 1
             return
@@ -135,7 +157,7 @@ def apply_tick(state, day, tick, costs, amount):
         day['events'].append(dict(kind='신호', **order))
         return
 
-    if tick.at <= datetime.fromisoformat(order['at']):
+    if not order.get('seed') and tick.at <= datetime.fromisoformat(order['at']):
         return
     if evidence is None or evidence['side'] != order['side']:
         finish_order(state, day, tick.at, '조건 이탈로 잔량 취소')
