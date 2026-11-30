@@ -58,6 +58,18 @@ class SharedAccountTest(unittest.TestCase):
             self.assertEqual(D(account.load(members[0])['pending']['budget']), D('20'))
             self.assertIsNone(account.load(members[1])['pending'])
 
+            topup = session + timedelta(minutes=5)
+            self.assertTrue(account.deposit('first-topup', D('1000000'), lambda: topup))
+            self.assertFalse(account.deposit('first-topup', D('1000000'), lambda: topup))
+            with self.assertRaises(ValueError):
+                account.deposit('first-topup', D('10'), lambda: topup)
+            funded = account.summary(members[1])
+            self.assertEqual(D(funded['initialCash']), D('200000'))
+            self.assertEqual(D(funded['paidInCapital']), D('1200000'))
+            self.assertEqual(D(funded['availableCash']), D('1000000'))
+            self.assertTrue(account.deposit('after-close', D(7), lambda: topup + timedelta(hours=1)))
+            self.assertEqual(D(account.summary(members[1])['paidInCapital']), D('1200007'))
+
             reports = {}
             for run in members:
                 state = account.load(run)
@@ -68,4 +80,6 @@ class SharedAccountTest(unittest.TestCase):
                 if run == members[0]:
                     self.assertFalse(reports)
             self.assertIn('최종 순손익 -600.00원', reports['final.md'])
-            self.assertIn('공유 마감 현금 20.00원', reports['2026-11-30.md'])
+            self.assertIn('일일 순손익 -600.00원', reports['2026-11-30.md'])
+            self.assertIn('공유 마감 현금 1,000,020.00원', reports['2026-11-30.md'])
+            self.assertIn('납입 자본금 1,200,000.00원', reports['2026-11-30.md'])

@@ -232,12 +232,14 @@ class AutomatedPaperSharedAccount {
   AutomatedPaperSharedAccount.fromJson(Map<String, dynamic> json)
     : availableCash = _readDouble(json['availableCash']),
       reservedCash = _readDouble(json['reservedCash']),
+      paidInCapital = _optionalDouble(json['paidInCapital']),
       seedOrder = AutomatedPaperSeedOrder.fromJson(
         json['seedOrder'] as Map<String, dynamic>,
       );
 
   final double availableCash;
   final double reservedCash;
+  final double? paidInCapital;
   final AutomatedPaperSeedOrder seedOrder;
 }
 
