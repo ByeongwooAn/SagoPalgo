@@ -17,12 +17,20 @@
 
 11월 30일 15:05 KST 사용자 요청으로 각 종목에 **최대 10만 원 모의매수 주문**을 한 번씩 등록했습니다. 이 초기 주문은 거래소 정규장의 유효한 다음 시세로 처리하며, 수수료와 소수점 수량 내림으로 실제 차감액이 10만 원보다 작을 수 있습니다. 예약 현금은 체결 또는 종료 시 정산합니다. 이후에는 종목별 자동 규칙을 적용하고, 매도 순수령액은 공유 현금으로 돌아갑니다.
 
+같은 날 가상 현금 100만 원을 추가 납입해 **총 자본금 200만 원**으로 진행합니다. 입금은 공유 SQLite에 시각·금액·요청 번호로 기록되고 주문 가능 현금에 반영됩니다. 일별 순손익은 당일 입금분을 제외하고, 최종 순손익은 마감 순자산에서 총 납입 자본금을 차감합니다.
+
 최초 전환은 여섯 작업자를 정지한 뒤 원장과 기존 예약을 검증한 상태에서 아래 순서로 진행합니다. 공유 SQLite 원장이 있는 상태에서 등록을 재호출하면 기존 주문을 이어갑니다. 서비스는 Docker 볼륨에서 현금·예약·종목 상태를 복원합니다.
 
 ```powershell
 docker compose -f compose.paper-trading.yml stop trial samsung hyundai-motor hyundai-mobis nvidia apple
 docker compose -f compose.paper-trading.yml run --rm --no-deps -T trial python shared_account.py --config trials/shared-2026-11-30.json
 docker compose -f compose.paper-trading.yml up -d --no-build
+```
+
+이미 등록한 공유 계좌에 가상 현금을 추가할 때에는 작업자 이미지를 먼저 갱신하고 입금 관리 명령을 실행합니다. 같은 입금 요청 번호와 금액을 재전송하면 한 건으로 처리됩니다.
+
+```powershell
+docker compose -f compose.paper-trading.yml run --rm --no-deps -T trial python shared_account.py --deposit 1000000 --deposit-id 2026-11-30-capital-1000000-1
 ```
 
 ## 결과 파일

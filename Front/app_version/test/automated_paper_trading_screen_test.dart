@@ -97,6 +97,7 @@ void main() {
         snapshot['sharedAccount'] = {
           'availableCash': '400113.82',
           'reservedCash': '200000',
+          'paidInCapital': '2000000',
           'seedOrder': {
             'id': 1,
             'status': 'FILLED',
@@ -132,6 +133,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('주문 가능 400,114원 · 예약 200,000원'), findsOneWidget);
+    expect(find.textContaining('총 납입 자본금 2,000,000원'), findsOneWidget);
     expect(find.text('주문 1 · 체결 완료 · 예산 100,000원'), findsOneWidget);
     expect(find.text('요청에 따른 최초 모의매수'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());

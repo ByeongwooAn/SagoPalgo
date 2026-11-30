@@ -721,7 +721,7 @@ KRW 매수·매도는 32자리 소문자 16진수 `requestId`를 필수 입력�
 
 `GET /api/v1/paper-trading/automated`는 개인 모드에서 독립 자동 모의매매의 공개 요약을 조회합니다. `data.runs`는 서버에서 활성화한 실행 중 자료가 있는 실행 ID·종목·시장 목록입니다. `?runId=2026-11-30-aapl`로 허용된 실행을 선택할 수 있고, 기본값은 서버의 기본 실행입니다. `data.available`과 `data.online`은 요약 존재 여부와 작업자 갱신 여부입니다. `data.snapshot`은 종목·시장·거래일·`entry`·`portfolio`·`fillCount`·최근 `fills` 최대 100건·`closedDays` 최대 30일을 반환합니다. 금액과 수량은 10진 문자열이며 `krwPerUsd`가 있는 실행은 고정 환율로 환산한 원화 원장입니다. 갱신이 120초를 넘으면 마지막 데이터를 `online=false`로 제공합니다. [자동 모의매매 문서](../paper-trading/README.md)
 
-공유 계좌 실행의 `data.snapshot.sharedAccount`에는 시작 현금, 현금, 예약 현금, 주문 가능 현금, 순자산 및 선택 종목의 `seedOrder`가 있습니다. 이 실행에서는 `portfolio.initialCash`, `cash`, `netAsset`이 공유 계좌를 나타내며 보유 수량 및 실현·미실현손익은 선택 종목의 수치입니다. 사용자 요청으로 등록한 초기 모의매수 체결의 `threshold`는 비어 있습니다.
+공유 계좌 실행의 `data.snapshot.sharedAccount`에는 시작 현금, 총 납입 자본금 `paidInCapital`, 누적 추가 입금 `depositedCash`, 현금, 예약 현금, 주문 가능 현금, 순자산 및 선택 종목의 `seedOrder`가 있습니다. `portfolio.initialCash`는 최초 시작 현금입니다. `portfolio.cash`, `netAsset`은 공유 계좌를 나타내며, 보유 수량 및 실현·미실현손익은 선택 종목의 수치입니다. 사용자 요청으로 등록한 초기 모의매수 체결의 `threshold`는 비어 있습니다.
 
 ### 14.2 AI 신호 모의매수
 

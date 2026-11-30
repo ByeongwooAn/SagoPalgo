@@ -148,7 +148,8 @@ class _AutomatedPaperTradingScreenState
       if (snapshot.krwPerUsd case final fx?)
         TextBody('원화 환산 모의 잔고 · 1 USD = ${_won(fx)} 고정'),
       TextBody(
-        '$accountLabel순자산 ${_won(portfolio.netAsset)} · 시작 현금 ${_won(portfolio.initialCash)}',
+        '$accountLabel순자산 ${_won(portfolio.netAsset)} · '
+        '${account == null ? '시작 현금' : '총 납입 자본금'} ${_won(account?.paidInCapital ?? portfolio.initialCash)}',
       ),
       TextBody(
         '$accountLabel현금 ${_won(portfolio.cash)} · 이 종목 보유 ${_shares(portfolio.quantity)}주',

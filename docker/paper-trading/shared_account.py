@@ -2,18 +2,21 @@
 
 import argparse
 from contextlib import closing
+from datetime import date, datetime, time
 import fcntl
 import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from market import now
+from market import KST, NEW_YORK, now
 from reports import money
 from strategy import Costs, D, ZERO
 
 
 DB_NAME = 'shared-account.sqlite3'
+DEPOSIT_SCHEMA = ('CREATE TABLE IF NOT EXISTS deposits '
+                  '(request_id TEXT PRIMARY KEY, amount TEXT NOT NULL, deposited_at TEXT NOT NULL)')
 
 
 def reservation(state):
@@ -28,6 +31,10 @@ def cash_totals(capital, members):
     cash = capital + sum((D(state['cash']) - D(config['cash']) for config, state in members.values()), ZERO)
     reserved = sum((reservation(state) for _, state in members.values()), ZERO)
     return cash, reserved
+
+
+def paid_in(initial, deposits, cutoff=None):
+    return initial + sum((amount for at, amount in deposits if cutoff is None or at <= cutoff), ZERO)
 
 
 def last_price(state):
@@ -55,6 +62,30 @@ class SharedAccount:
                    connection.execute('SELECT run, config, state FROM members')}
         return metadata, members
 
+    @staticmethod
+    def deposits(connection):
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deposits'").fetchone() is None:
+            return []
+        return [(datetime.fromisoformat(at), D(amount)) for at, amount in
+                connection.execute('SELECT deposited_at, amount FROM deposits')]
+
+    def deposit(self, request_id, amount, clock=now):
+        if not request_id.strip() or not amount.is_finite() or amount <= ZERO or amount.as_tuple().exponent < -2:
+            raise ValueError('입금 요청 번호와 양수 원화 금액이 필요합니다.')
+        if not self.path.is_file():
+            raise ValueError('공유 원장이 아직 등록되지 않았습니다.')
+        with closing(self.connect()) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            self.read(conn)
+            conn.execute(DEPOSIT_SCHEMA)
+            existing = conn.execute('SELECT amount FROM deposits WHERE request_id=?', (request_id,)).fetchone()
+            if existing is not None:
+                if D(existing[0]) != amount:
+                    raise ValueError('이미 등록된 입금 요청 번호의 금액과 다릅니다.')
+                return False
+            conn.execute('INSERT INTO deposits VALUES (?, ?, ?)', (request_id, str(amount), clock().isoformat()))
+            return True
+
     def load(self, run):
         if not self.path.exists():
             return None
@@ -67,7 +98,7 @@ class SharedAccount:
             conn.execute('BEGIN IMMEDIATE')
             metadata, members = self.read(conn)
             members[run] = (members[run][0], state)
-            capital = D(metadata['cash'])
+            capital = paid_in(D(metadata['cash']), self.deposits(conn))
             counts = {day: len(row['events']) for day, row in state['days'].items()}
             if change is not None:
                 cash, reserved = cash_totals(capital, members)
@@ -85,7 +116,9 @@ class SharedAccount:
         with closing(self.connect()) as conn, conn:
             conn.execute('BEGIN')
             metadata, members = self.read(conn)
-        capital = D(metadata['cash'])
+            deposits = self.deposits(conn)
+        initial = D(metadata['cash'])
+        capital = paid_in(initial, deposits)
         cash, reserved = cash_totals(capital, members)
         asset = cash
         for config, state in members.values():
@@ -103,7 +136,8 @@ class SharedAccount:
         pending = state['pending']
         filled = pending['filled'] if pending and pending.get('seed') else seed.get('filled', '0')
         spent = pending['spent'] if pending and pending.get('seed') else seed.get('spent', '0')
-        return dict(initialCash=str(capital), cash=str(cash), reservedCash=str(reserved),
+        return dict(initialCash=str(initial), paidInCapital=str(capital), depositedCash=str(capital - initial),
+                    cash=str(cash), reservedCash=str(reserved),
                     availableCash=str(cash - reserved), netAsset=None if asset is None else str(asset),
                     seedOrder=dict(id=seed['id'], requestedAt=seed['requested_at'], status=seed['status'],
                                    budget=seed['budget'], filled=filled, spent=spent))
@@ -112,6 +146,7 @@ class SharedAccount:
         with closing(self.connect()) as conn, conn:
             conn.execute('BEGIN')
             metadata, members = self.read(conn)
+            deposits = self.deposits(conn)
         if metadata['runs'][0] != run:
             return
 
@@ -119,13 +154,19 @@ class SharedAccount:
         folder = root / f'shared-{start}'
         dates = sorted(set.intersection(*(set(config['sessions']) for config, _ in members.values())))
         dates = [day for day in dates if day >= start]
-        capital = previous = D(metadata['cash'])
+        initial = previous = previous_paid = D(metadata['cash'])
         summaries = []
         for day in dates:
             marks = [(config, state['days'].get(day, {}).get('close'), state['hold'])
                      for config, state in members.values()]
             if any(mark is None for _, mark, _ in marks):
                 break
+            session = date.fromisoformat(day)
+            cutoff = max(datetime.combine(session, time.fromisoformat(config['sessions'][day][1]),
+                                          NEW_YORK if config.get('market') == 'NASDAQ' else KST)
+                         for config, _, _ in marks)
+            capital = paid_in(initial, deposits, cutoff)
+            daily_deposit = capital - previous_paid
             cash = capital + sum((D(mark['cash']) - D(config['cash']) for config, mark, _ in marks), ZERO)
             realized = sum((D(mark['realized']) for _, mark, _ in marks), ZERO)
             values = []
@@ -137,24 +178,25 @@ class SharedAccount:
                 values.append((config['name'], quantity, value))
             equity = None if any(value is None for _, _, value in values) else cash + sum(
                 (value for _, _, value in values), ZERO)
-            change = None if equity is None or previous is None else equity - previous
+            change = None if equity is None or previous is None else equity - previous - daily_deposit
             total = None if equity is None else equity - capital
-            body = [f'# 공유 모의매매 계좌 {day}', '', f'- 공유 시작 현금 {money(capital)}',
+            body = [f'# 공유 모의매매 계좌 {day}', '', f'- 납입 자본금 {money(capital)} · 당일 추가 입금 {money(daily_deposit)}',
                     f'- 공유 마감 현금 {money(cash)} · 예상 순자산 {money(equity)}',
                     f'- **일일 순손익 {money(change)}** · 누적 순손익 {money(total)} · 누적 실현손익 {money(realized)}',
-                    '', '각 거래소의 해당 거래일 마감 평가를 합산합니다. 미국 종목은 현지 거래일로 묶고 원화로 환산합니다.',
+                    '', '각 거래소의 해당 거래일 마감 평가를 합산합니다. 당일 추가 입금은 일일 순손익에서 차감합니다. 미국 종목은 현지 거래일로 묶고 원화로 환산합니다.',
                     '', '| 종목 | 보유 수량 | 매도 비용 차감 후 평가액 |', '| --- | ---: | ---: |']
             body.extend(f'| {name} | {quantity:f}주 | {money(value)} |' for name, quantity, value in values)
             self.write_report(folder / 'daily' / f'{day}.md', body, write)
             summaries.append((day, equity, change, total))
             previous = equity
+            previous_paid = capital
         if not dates or len(summaries) != len(dates):
             return
         last_day, equity, _, total = summaries[-1]
-        returns = '미확정' if total is None else f'{total / capital:.2%}'
+        returns = '미확정' if total is None else f'{total / previous_paid:.2%}'
         final = ['# 공유 모의매매 계좌 최종 보고서', '', f'- 시험 거래일 {dates[0]} ~ {last_day}',
-                 f'- 공유 시작 현금 {money(capital)} · 마감 순자산 {money(equity)}',
-                 f'- **최종 순손익 {money(total)} · 수익률 {returns}**', '',
+                 f'- 시작 현금 {money(initial)} · 총 납입 자본금 {money(previous_paid)} · 마감 순자산 {money(equity)}',
+                 f'- **최종 순손익 {money(total)} · 납입자본 대비 순손익률 {returns}**', '',
                  '| 거래일 | 일일 순손익 | 마감 순자산 |', '| --- | ---: | ---: |']
         final.extend(f'| [{day}](daily/{day}.md) | {money(change)} | {money(value)} |'
                      for day, value, change, _ in summaries)
@@ -205,6 +247,7 @@ class SharedAccount:
             with closing(sqlite3.connect(staged)) as conn, conn:
                 conn.execute('CREATE TABLE account (value TEXT NOT NULL)')
                 conn.execute('CREATE TABLE members (run TEXT PRIMARY KEY, config TEXT NOT NULL, state TEXT NOT NULL)')
+                conn.execute(DEPOSIT_SCHEMA)
                 conn.execute('INSERT INTO account VALUES (?)', (json.dumps(config),))
                 conn.executemany('INSERT INTO members VALUES (?, ?, ?)', (
                     (run, json.dumps(profile, ensure_ascii=False), json.dumps(state, ensure_ascii=False))
@@ -215,8 +258,18 @@ class SharedAccount:
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--config', type=Path)
+    action.add_argument('--deposit', type=D)
+    parser.add_argument('--deposit-id')
     parser.add_argument('--storage', type=Path, default=Path('/state'))
     args = parser.parse_args()
-    created = SharedAccount(args.storage).initialize(args.config, args.storage)
-    print('공유 테스트 원장과 주문 예약 등록' if created else '이미 등록된 공유 테스트 원장과 주문 예약 사용')
+    account = SharedAccount(args.storage)
+    if args.deposit is not None:
+        if args.deposit_id is None:
+            parser.error('--deposit에는 --deposit-id가 필요합니다.')
+        created = account.deposit(args.deposit_id, args.deposit)
+        print('가상 현금 입금 등록' if created else '기존 입금 기록 사용')
+    else:
+        created = account.initialize(args.config, args.storage)
+        print('공유 테스트 원장과 주문 예약 등록' if created else '이미 등록된 공유 테스트 원장과 주문 예약 사용')
