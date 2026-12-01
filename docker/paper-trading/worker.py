@@ -20,6 +20,7 @@ from strategy import (Costs, D, PREVIOUS_CLOSE_RULE, SMA_RULE, apply_tick, day_s
 POLL_SECONDS = 10
 GAP_SECONDS = 30
 BASIS_RECHECK_INTERVAL = timedelta(minutes=5)
+NASDAQ_BASIS_TOLERANCE_USD = D('0.0001')
 LOG = logging.getLogger('paper-trial')
 
 
@@ -152,9 +153,17 @@ class Trial:
             daily['entry_average'] = str(sum(price for _, price in closes) / 5)
             daily['entry_closes'] = [[session.isoformat(), str(price)] for session, price in closes]
 
+    def basis_matches(self, prior, base):
+        if self.market_name == 'NASDAQ':
+            return abs(prior - base) <= NASDAQ_BASIS_TOLERANCE_USD * D(self.config['krw_per_usd'])
+        return prior == base
+
     def recheck_basis(self, at):
         hold = self.state['hold']
-        if self.market_name != 'KRX' or hold is None:
+        if hold is None:
+            return
+        base = D(hold['base'])
+        if self.market_name == 'NASDAQ' and not self.basis_matches(D(hold['prior']), base):
             return
         if self.last_basis_check is not None and at - self.last_basis_check < BASIS_RECHECK_INTERVAL:
             return
@@ -165,12 +174,16 @@ class Trial:
             return
         previous_day = date.fromisoformat(prior)
         hold_day = date.fromisoformat(hold['day'])
-        if previous_day >= hold_day or previous_day not in self.sessions:
+        if previous_day >= hold_day:
+            return
+        if self.market_name == 'NASDAQ':
+            self.recheck_nasdaq_basis(at, hold, previous_day, hold_day)
+            return
+        if previous_day not in self.sessions:
             return
         mark = self.state['days'].get(prior, {}).get('close')
         if not mark or mark['price'] is None or D(mark['price']) != D(hold['prior']):
             return
-        base = D(hold['base'])
         try:
             close_bar = self.market.corroborate_prior_close(self.sessions[previous_day][1], hold_day, base)
         except DataError as exc:
@@ -191,13 +204,32 @@ class Trial:
                 if row[0] == prior:
                     row[1] = str(base)
             held_day['entry_average'] = str(sum(D(row[1]) for row in rows) / len(rows))
+        self.resume_after_basis_check(at, resolved, '기준가 정정으로 잔량 취소')
+        LOG.info('%s 종가 %s원 → %s원 정정, 기준가 보류 해제', prior, hold['prior'], base)
+
+    def recheck_nasdaq_basis(self, at, hold, previous_day, hold_day):
+        try:
+            confirmed_day, confirmed_price = self.market.previous_close(hold_day)
+        except DataError as exc:
+            LOG.warning('%s', exc)
+            return
+        if confirmed_day != previous_day or confirmed_price != D(hold['prior']):
+            return
+
+        resolved = self.clock().astimezone(KST)
+        self.state.setdefault('basis_recoveries', []).append(dict(
+            method='nasdaq-tolerance', hold_day=hold['day'], close_day=previous_day.isoformat(),
+            prior=hold['prior'], base=hold['base'], resolved_at=resolved.isoformat()))
+        self.resume_after_basis_check(at, resolved, '기준가 재검증으로 잔량 취소')
+        LOG.info('%s NASDAQ %s 종가 대조, 기준가 보류 해제', self.config['symbol'], previous_day)
+
+    def resume_after_basis_check(self, at, resolved, reason):
         pending = self.state['pending']
         if pending is not None and not pending.get('seed'):
-            finish_order(self.state, day_state(self.state, at.date()), resolved, '기준가 정정으로 잔량 취소')
+            finish_order(self.state, day_state(self.state, at.date()), resolved, reason)
         self.state['hold'] = None
         self.last_issue = None
         self.save()
-        LOG.info('%s 종가 %s원 → %s원 정정, 기준가 보류 해제', prior, hold['prior'], base)
 
     def monitor(self, day, opening, closing, allow_orders=True):
         daily = day_state(self.state, day)
@@ -208,7 +240,7 @@ class Trial:
                 raise DataError('기준가 변경 확인 필요로 전략 중지')
             self.prepare_reference(day, daily)
             base, tick = self.market.live(day, opening, closing)
-            if base != D(daily['prior']):
+            if not self.basis_matches(D(daily['prior']), base):
                 self.state['hold'] = dict(day=str(day), prior=daily['prior'], base=str(base))
                 self.last_basis_check = None
                 raise DataError('기준가 변경 확인 필요로 전략 중지')

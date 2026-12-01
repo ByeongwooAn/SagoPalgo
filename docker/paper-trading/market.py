@@ -26,6 +26,10 @@ class DataError(Exception):
     pass
 
 
+class QuoteTokenExpired(DataError):
+    pass
+
+
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -66,9 +70,15 @@ class KisMarket:
                 raise DataError('KIS 응답 형식 오류')
             return value
         except error.HTTPError as exc:
-            status = exc.code
-            exc.close()
-            raise DataError(f'KIS HTTP {status}') from None
+            with exc:
+                if exc.code == 500 and data is None:
+                    try:
+                        payload = json.loads(exc.read(4096))
+                    except (OSError, ValueError):
+                        payload = None
+                    if isinstance(payload, dict) and payload.get('msg_cd') == 'EGW00123':
+                        raise QuoteTokenExpired('KIS 시세 토큰 만료') from None
+            raise DataError(f'KIS HTTP {exc.code}') from None
         except (OSError, ValueError):
             raise DataError('KIS 통신 또는 응답 형식 오류') from None
 
@@ -130,7 +140,7 @@ class KisMarket:
                 'Authorization': 'Bearer ' + token, 'appkey': self.key, 'appsecret': self.secret,
                 'tr_id': tr_id, 'custtype': 'P', 'Accept': 'application/json'})
         except DataError as exc:
-            if str(exc) == 'KIS HTTP 401':
+            if isinstance(exc, QuoteTokenExpired) or str(exc) == 'KIS HTTP 401':
                 self.invalidate_token(token)
             raise
         if payload.get('rt_cd') != '0':

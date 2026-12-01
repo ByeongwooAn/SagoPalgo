@@ -85,6 +85,13 @@ def daily_report(config, day, daily, totals, change, state):
         info += [f"- 기준가 대조 중지 · {hold['day']} 직전 종가 {money(hold['prior'])}, {market} 기준가 {money(hold['base'])}"]
     for recovery in state.get('basis_recoveries', ()):
         if day in {recovery['close_day'], recovery['hold_day']}:
+            if recovery.get('method') == 'nasdaq-tolerance':
+                info.append(
+                    f"- NASDAQ 기준가 재검증 · {recovery['close_day']} KIS 일봉 종가 {money(recovery['prior'])}, "
+                    f"장중 기준가 {money(recovery['base'])} · 허용 오차 확인 후 보류 해제 "
+                    f"`{recovery['resolved_at']}`"
+                )
+                continue
             info += [
                 f"- 기준가 재검증 · {recovery['close_day']} 종가 {money(recovery['old_price'])} → "
                 f"{money(recovery['new_price'])} · 보류 해제 `{recovery['resolved_at']}`",

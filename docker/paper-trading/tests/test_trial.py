@@ -1,10 +1,12 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal as D
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from market import DataError, KST, NEW_YORK, KisMarket, KisNasdaqMarket
 from strategy import Costs, Tick, apply_tick, day_state, initial_state
@@ -155,6 +157,27 @@ class FakeMarket:
 
 
 class Integration(unittest.TestCase):
+    def test_quote_only_invalidates_http_500_with_expired_token_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.dict('os.environ', {'SAGOPALGO_KIS_APP_KEY': 'test', 'SAGOPALGO_KIS_APP_SECRET': 'test',
+                                           'SAGOPALGO_KIS_BASE_URL': 'https://openapi.koreainvestment.com:9443'}):
+                market = KisNasdaqMarket('AAPL', root / 'token.json', '1500')
+
+            errors = [
+                HTTPError('https://example.com', 500, 'test', {}, BytesIO(b'{"msg_cd":"OTHER"}')),
+                HTTPError('https://example.com', 500, 'test', {}, BytesIO(b'{"msg_cd":"EGW00123"}')),
+            ]
+            with (patch.object(market, 'authenticate', return_value='test-token'),
+                  patch.object(market.opener, 'open', side_effect=errors),
+                  patch.object(market, 'invalidate_token') as invalidate):
+                with self.assertRaisesRegex(DataError, 'KIS HTTP 500'):
+                    market.overseas('price', 'HHDFS00000300')
+                invalidate.assert_not_called()
+                with self.assertRaisesRegex(DataError, 'KIS 시세 토큰 만료'):
+                    market.overseas('price', 'HHDFS00000300')
+                invalidate.assert_called_once_with('test-token')
+
     def test_rechecks_a_persisted_krx_hold_and_waits_for_a_new_tick(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -279,8 +302,14 @@ class Integration(unittest.TestCase):
             self.assertNotIn('2026-12-01', run.state['days'])
             market.base += D('0.15')
             clock[0] += timedelta(seconds=10)
+            self.assertEqual(run.step(), '정규장 관측')
+            market.base -= D('0.30')
+            clock[0] += timedelta(seconds=10)
+            self.assertEqual(run.step(), '정규장 관측')
+            market.base += D('0.45')
+            clock[0] += timedelta(seconds=10)
             self.assertEqual(run.step(), '기준가 확인 필요')
-            with patch.object(market, 'corroborate_prior_close') as verify:
+            with patch.object(market, 'previous_close') as verify:
                 clock[0] += timedelta(minutes=5)
                 self.assertEqual(run.step(), '기준가 확인 필요')
                 verify.assert_not_called()
@@ -290,6 +319,51 @@ class Integration(unittest.TestCase):
             report = root / 'reports/test-nvda/daily/2026-11-30.md'
             self.assertIn('고정 환율 1 USD = 1,500.00원', report.read_text(encoding='utf-8'))
             self.assertIn('NASDAQ 기준가', report.read_text(encoding='utf-8'))
+
+    def test_nasdaq_releases_persisted_rounding_hold_after_confirming_saved_close(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            day, previous = date(2026, 11, 30), date(2026, 11, 27)
+            cfg = root / 'test.json'
+            cfg.write_text(json.dumps(dict(id='test-aapl', symbol='AAPL', name='애플',
+                market='NASDAQ', krw_per_usd='1500', cash='1000000', order_amount='100000',
+                fee_bps='5', sell_tax_bps='20', sessions={str(day): ['09:30', '16:00']})), encoding='utf-8')
+            clock = [datetime(2026, 11, 30, 23, 45, tzinfo=KST)]
+            market = FakeMarket(clock)
+            market.base = D('537810.15')
+            args = (cfg, root / 'state', root / 'reports', lambda *_: market, lambda: clock[0])
+            old = Trial(*args)
+            self.addCleanup(old.lock.close)
+            day_state(old.state, day).update(prior='537810.00', prior_date=str(previous))
+            old.state['hold'] = dict(day=str(day), prior='537810.00', base='537810.15')
+            old.save()
+            old.lock.close()
+
+            run = Trial(*args)
+            self.addCleanup(run.lock.close)
+            with patch.object(market, 'previous_close', side_effect=[
+                (previous - timedelta(days=1), D('537810.00')),
+                (previous, D('537810.15')),
+                (previous, D('537810.00')),
+            ]) as verify:
+                for _ in range(2):
+                    self.assertEqual(run.step(), '기준가 확인 필요')
+                    clock[0] += timedelta(minutes=5)
+                self.assertEqual(run.step(), '정규장 관측')
+                self.assertEqual(verify.call_args.args, (day,))
+
+            self.assertIsNone(run.state['hold'])
+            self.assertEqual(run.state['basis_recoveries'][0]['method'], 'nasdaq-tolerance')
+            self.assertEqual(run.state['days'][str(day)]['prior'], '537810.00')
+            self.assertEqual(run.state['days'][str(day)]['observations'], 0)
+            clock[0] += timedelta(seconds=10)
+            run.step()
+            self.assertEqual(run.state['days'][str(day)]['observations'], 1)
+            clock[0] = datetime(2026, 12, 1, 6, 2, tzinfo=KST)
+            market.close_price = D('531000')
+            run.step()
+            report = root / 'reports/test-aapl/daily/2026-11-30.md'
+            self.assertIn('허용 오차 확인 후 보류 해제', report.read_text(encoding='utf-8'))
 
     def test_restart_retains_pending_and_emits_daily_and_final_reports(self):
         with tempfile.TemporaryDirectory() as folder:
