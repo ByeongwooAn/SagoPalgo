@@ -62,6 +62,15 @@ public class PaperRunController {
             "자동 모의매매 실행 상태를 저장했습니다.");
     }
 
+    @PutMapping("/{runId:[a-z0-9-]+}/order-sizing")
+    public ResponseEntity<ApiResponse<JsonNode>> setOrderSizing(@PathVariable String runId, @RequestBody JsonNode body) {
+        String json = body.toString();
+        if (runId.length() > 64 || !body.isObject() || json.length() > 256) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "매수·매도 거래 설정을 확인하세요.");
+        }
+        return forward("/" + runId + "/order-sizing", json, "자동 모의매매 거래 설정을 저장했습니다.");
+    }
+
     private ResponseEntity<ApiResponse<JsonNode>> forward(String path, String body, String message) {
         if (!personal.enabled() || runtime.isBlank()) {
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND, "자동 모의매매 종목 관리를 사용할 수 없습니다.");

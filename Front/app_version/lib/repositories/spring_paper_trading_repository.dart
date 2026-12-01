@@ -45,10 +45,18 @@ class SpringPaperTradingRepository
     await _automatedRunRequest('PUT', [runId, 'state'], {'enabled': enabled});
   }
 
+  @override
+  Future<void> setAutomatedRunOrderSizing(
+    String runId,
+    AutomatedPaperOrderSizing sizing,
+  ) async {
+    await _automatedRunRequest('PUT', [runId, 'order-sizing'], sizing.toJson());
+  }
+
   Future<Object?> _automatedRunRequest(
     String method,
     List<String> path, [
-    Map<String, bool>? body,
+    Map<String, Object?>? body,
   ]) async {
     final base = Uri.parse('${config.paperTradingBaseUrl}/automated/runs');
     final request = http.Request(

@@ -38,6 +38,11 @@ abstract interface class AutomatedPaperRunRepository {
   Future<void> addAutomatedRun(String market, String stockCode);
 
   Future<void> setAutomatedRunEnabled(String runId, bool enabled);
+
+  Future<void> setAutomatedRunOrderSizing(
+    String runId,
+    AutomatedPaperOrderSizing sizing,
+  );
 }
 
 abstract interface class AutomatedPaperTradingRepository {

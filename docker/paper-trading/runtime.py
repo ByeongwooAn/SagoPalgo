@@ -14,7 +14,7 @@ from threading import Thread
 from time import monotonic, sleep
 
 from market import KST, NEW_YORK, now
-from shared_account import RunChanged, SharedAccount
+from shared_account import RunChanged, SharedAccount, last_price
 from worker import POLL_SECONDS, Trial
 
 
@@ -27,6 +27,19 @@ def market_sessions(profile, at):
     zone = MARKETS[profile.get('market', 'KRX')][0]
     return {day: hours for day, hours in profile['sessions'].items()
             if datetime.combine(date.fromisoformat(day), time.fromisoformat(hours[1]), zone) > at}
+
+
+def order_sizing(body):
+    if not isinstance(body, dict) or body.keys() != {'buy', 'sell'}:
+        raise ValueError('매수·매도 거래 설정을 각각 지정하세요.')
+    for setting in body.values():
+        if setting is None:
+            continue
+        if (not isinstance(setting, dict) or setting.keys() != {'mode', 'value'}
+                or setting['mode'] not in ('SHARES', 'KRW')
+                or not isinstance(setting['value'], str) or not re.fullmatch(r'[1-9][0-9]{0,11}', setting['value'])):
+            raise ValueError('거래 방식과 1 이상 12자리 이하의 정수 수량 또는 원화 금액을 입력하세요.')
+    return body
 
 
 class Runtime:
@@ -47,9 +60,14 @@ class Runtime:
 
     def list_runs(self):
         at = self.clock()
-        return [dict(runId=run, market=profile.get('market', 'KRX'), stockCode=profile['symbol'],
-                     stockName=profile['name'], enabled=enabled, expired=not market_sessions(profile, at))
-                for run, profile, enabled, _ in self.account.runs()]
+        rows = []
+        for run, profile, enabled, _, state in self.account.runs(include_state=True):
+            price = last_price(state)
+            rows.append(dict(runId=run, market=profile.get('market', 'KRX'), stockCode=profile['symbol'],
+                             stockName=profile['name'], enabled=enabled, expired=not market_sessions(profile, at),
+                             orderSizing=state.get('orderSizing', dict(buy=None, sell=None)),
+                             referencePriceKrw=None if price is None else format(price, 'f')))
+        return rows
 
     def register(self, market, symbol):
         if market not in MARKETS or not re.fullmatch(MARKETS[market][1], symbol):
@@ -76,6 +94,10 @@ class Runtime:
         self.account.set_enabled(run, enabled, self.clock())
         return next(row for row in self.list_runs() if row['runId'] == run)
 
+    def set_order_sizing(self, run, body):
+        self.account.set_order_sizing(run, order_sizing(body))
+        return next(row for row in self.list_runs() if row['runId'] == run)
+
     def run(self):
         trials, jobs, due = {}, {}, {}
         with ThreadPoolExecutor(max_workers=6, thread_name_prefix='paper') as pool:
@@ -94,7 +116,7 @@ class Runtime:
                         trials.pop(run).lock.close()
                         LOG.exception('%s 처리 실패. 저장된 원장에서 복구합니다.', run)
                         due[run] = monotonic() + POLL_SECONDS
-                for run, profile, enabled, revision in sorted(self.account.runs(), key=lambda row: due.get(row[0], 0)):
+                for run, profile, enabled, revision, _ in sorted(self.account.runs(), key=lambda row: due.get(row[0], 0)):
                     if run in jobs:
                         continue
                     trial = trials.get(run)
@@ -142,24 +164,27 @@ def handler(runtime):
 
         def do_PUT(self):
             add = re.fullmatch(r'/runs/(KRX|NASDAQ)/([A-Z0-9]{1,6})', self.path)
-            update = re.fullmatch(r'/runs/([a-z0-9-]{1,64})/state', self.path)
+            update = re.fullmatch(r'/runs/([a-z0-9-]{1,64})/(state|order-sizing)', self.path)
             try:
                 if add:
                     self.respond(200, runtime.register(*add.groups()))
                 elif update:
                     size = int(self.headers.get('Content-Length', '0'))
                     if not 0 < size <= 256 or self.headers.get_content_type() != 'application/json':
-                        raise ValueError('중지·재개 요청 형식이 잘못되었습니다.')
+                        raise ValueError('종목 설정 요청 형식이 잘못되었습니다.')
                     body = json.loads(self.rfile.read(size))
-                    if not isinstance(body, dict) or type(body.get('enabled')) is not bool:
+                    if update[2] == 'order-sizing':
+                        self.respond(200, runtime.set_order_sizing(update[1], body))
+                    elif not isinstance(body, dict) or type(body.get('enabled')) is not bool:
                         raise ValueError('중지·재개 상태를 지정하세요.')
-                    self.respond(200, runtime.set_enabled(update[1], body['enabled']))
+                    else:
+                        self.respond(200, runtime.set_enabled(update[1], body['enabled']))
                 else:
                     self.respond(404, {'message': '경로를 찾을 수 없습니다.'})
             except KeyError:
                 self.respond(404, {'message': '등록된 모의매매 종목이 없습니다.'})
             except json.JSONDecodeError:
-                self.respond(400, {'message': '중지·재개 요청 형식이 잘못되었습니다.'})
+                self.respond(400, {'message': '종목 설정 요청 형식이 잘못되었습니다.'})
             except ValueError as error:
                 self.respond(400, {'message': str(error)})
             except sqlite3.Error:

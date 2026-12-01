@@ -38,12 +38,68 @@ void main() {
     await tester.pumpAndSettle();
     expect(repository.enabled, isTrue);
   });
+
+  testWidgets('종목별 매수 원화와 매도 주수를 따로 저장하고 예상 수량을 갱신한다', (tester) async {
+    final repository = _Runs()
+      ..stockCode = 'AAPL'
+      ..lastMarket = 'NASDAQ'
+      ..referencePriceKrw = '240000.00';
+    await tester.pumpWidget(
+      MaterialApp(home: AutomatedPaperRunsScreen(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('거래 설정'));
+    await tester.pumpAndSettle();
+
+    final modes = find.byType(DropdownButtonFormField<AutomatedPaperOrderMode>);
+    await tester.tap(modes.first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('소수점 거래').last);
+    await tester.pumpAndSettle();
+    final buy = find.byKey(const ValueKey('매수-krw'));
+    await tester.enterText(buy, '1.5');
+    await tester.pump();
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '저장'))
+          .onPressed,
+      isNull,
+    );
+    await tester.enterText(buy, '100000');
+    await tester.pump();
+    expect(find.text('약 0.4166주'), findsOneWidget);
+    await tester.enterText(buy, '120000');
+    await tester.pump();
+    expect(find.text('약 0.5000주'), findsOneWidget);
+
+    await tester.tap(modes.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('주당 거래').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('매도-shares')), '2');
+    await tester.pump();
+    await tester.tap(find.text('저장'));
+    await tester.pumpAndSettle();
+    expect(repository.updatedRunId, 'auto-nasdaq-AAPL');
+    expect(repository.orderSizing.toJson(), {
+      'buy': {'mode': 'KRW', 'value': '120000'},
+      'sell': {'mode': 'SHARES', 'value': '2'},
+    });
+    expect(find.text('NASDAQ · 매수 120000원 · 매도 2주'), findsOneWidget);
+    await tester.tap(find.text('거래 설정'));
+    await tester.pumpAndSettle();
+    expect(find.text('약 0.5000주'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+  });
 }
 
 class _Runs implements AutomatedPaperRunRepository {
   String? lastMarket;
   String? stockCode;
   bool enabled = true;
+  String? referencePriceKrw;
+  String? updatedRunId;
+  AutomatedPaperOrderSizing orderSizing = const AutomatedPaperOrderSizing();
 
   @override
   Future<void> addAutomatedRun(String market, String stockCode) async {
@@ -55,17 +111,28 @@ class _Runs implements AutomatedPaperRunRepository {
   Future<List<AutomatedPaperRegistration>> fetchAutomatedRuns() async => [
     if (stockCode != null)
       AutomatedPaperRegistration.fromJson({
-        'runId': 'auto-krx-$stockCode',
+        'runId': 'auto-${lastMarket?.toLowerCase()}-$stockCode',
         'stockCode': stockCode,
         'stockName': stockCode,
         'market': lastMarket,
         'enabled': enabled,
         'expired': false,
+        'referencePriceKrw': referencePriceKrw,
+        'orderSizing': orderSizing.toJson(),
       }),
   ];
 
   @override
   Future<void> setAutomatedRunEnabled(String runId, bool enabled) async {
     this.enabled = enabled;
+  }
+
+  @override
+  Future<void> setAutomatedRunOrderSizing(
+    String runId,
+    AutomatedPaperOrderSizing sizing,
+  ) async {
+    updatedRunId = runId;
+    orderSizing = sizing;
   }
 }

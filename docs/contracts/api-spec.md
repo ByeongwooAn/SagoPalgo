@@ -729,11 +729,14 @@ KRW 매수·매도는 32자리 소문자 16진수 `requestId`를 필수 입력�
 
 | 경로 | 요청과 응답 |
 | --- | --- |
-| `GET /api/v1/paper-trading/automated/runs` | `data`에 `runId`·`stockCode`·`stockName`·`market`·`enabled`·`expired` 배열을 반환합니다. |
+| `GET /api/v1/paper-trading/automated/runs` | `data`에 `runId`·`stockCode`·`stockName`·`market`·`enabled`·`expired`·`orderSizing`·`referencePriceKrw`를 담은 배열을 반환합니다. |
 | `PUT /api/v1/paper-trading/automated/runs/{market}/{symbol}` | 시험 프로필을 적용해 종목을 등록합니다. 같은 시장·종목을 다시 요청하면 기존 실행 상태를 반환합니다. |
 | `PUT /api/v1/paper-trading/automated/runs/{runId}/state` | JSON `{"enabled":false}`로 해당 종목의 모의매매를 중지하고 모의 미체결 예약을 해제합니다. `true`는 재개합니다. 보유 수량은 유지하며 저장된 상태를 반환합니다. |
+| `PUT /api/v1/paper-trading/automated/runs/{runId}/order-sizing` | 매수와 매도 설정을 함께 저장하고 갱신된 종목 상태를 반환합니다. 새 주문에 적용하며 동일한 설정 재전송은 한 번 저장한 것과 같습니다. |
 
-시장·코드 형식이 잘못됐거나 시험 거래일이 없으면 `VALIDATION_ERROR`, 실행 ID가 없으면 `RESOURCE_NOT_FOUND`입니다. 내부 런타임 응답이 없으면 `PAPER_RUNTIME_UNAVAILABLE`을 반환합니다. 변경 요청에서 응답을 받지 못했을 때는 종목 목록을 다시 조회해 저장 여부를 확인합니다.
+`order-sizing`의 요청과 `orderSizing` 응답 값은 `{"buy":{"mode":"SHARES","value":"3"},"sell":{"mode":"KRW","value":"50000"}}` 형식입니다. `buy`와 `sell`을 모두 보내고, 전략 기본값을 사용할 방향은 `null`로 지정합니다. `value`는 1 이상 12자리 이하 정수 문자열입니다. `referencePriceKrw`는 최근 유효한 1주 시세를 원화 10진 문자열로 반환하며 시세 미확보·기준가 보류 시 `null`입니다. 미국 종목은 시험 고정 환율을 적용합니다.
+
+시장·코드·거래 설정 형식이 잘못됐거나 시험 거래일이 없으면 `VALIDATION_ERROR`, 실행 ID가 없으면 `RESOURCE_NOT_FOUND`입니다. 내부 런타임 응답이 없으면 `PAPER_RUNTIME_UNAVAILABLE`을 반환합니다. 변경 요청에서 응답을 받지 못했을 때는 종목 목록을 다시 조회해 저장 여부를 확인합니다.
 
 `GET /api/v1/paper-trading/automated/reports`는 개인 모드의 일별 거래일 목록 `data.tradingDays`를 최신순으로 반환합니다. `data.finalAvailable`은 최종 보고서가 저장되었는지, `data.sharedEnabled`는 공유 계좌 보고서 폴더가 서버에 설정되었는지 나타냅니다. `GET /api/v1/paper-trading/automated/reports/{reportId}`는 `YYYY-MM-DD` 거래일 또는 `final`에 해당하는 `data.reportId`와 UTF-8 보고서 본문 `data.markdown`을 반환합니다.
 

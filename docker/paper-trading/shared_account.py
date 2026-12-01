@@ -136,11 +136,14 @@ class SharedAccount:
         with closing(self.connect()) as conn, conn:
             conn.execute(CONTROL_SCHEMA)
 
-    def runs(self):
+    def runs(self, *, include_state=False):
         with closing(self.connect()) as conn:
-            return [(run, json.loads(config), bool(enabled), revision) for run, config, enabled, revision in
-                    conn.execute('SELECT m.run, m.config, COALESCE(c.enabled, 1), COALESCE(c.revision, 0) '
-                                 'FROM members m LEFT JOIN run_controls c ON m.run=c.run ORDER BY m.rowid')]
+            return [(run, json.loads(config), bool(enabled), revision, json.loads(state) if state else None)
+                    for run, config, enabled, revision, state in
+                    conn.execute('SELECT m.run, m.config, COALESCE(c.enabled, 1), COALESCE(c.revision, 0), '
+                                 'CASE WHEN ? THEN m.state END '
+                                 'FROM members m LEFT JOIN run_controls c ON m.run=c.run ORDER BY m.rowid',
+                                 (include_state,))]
 
     def register(self, profile, at, limit):
         run = profile['id']
@@ -182,6 +185,21 @@ class SharedAccount:
             conn.execute('UPDATE members SET state=? WHERE run=?', (json.dumps(state, ensure_ascii=False), run))
             conn.execute('INSERT INTO run_controls VALUES (?, ?, ?) ON CONFLICT(run) DO UPDATE SET '
                          'enabled=excluded.enabled, revision=excluded.revision', (run, enabled, revision + 1))
+
+    def set_order_sizing(self, run, sizing):
+        with closing(self.connect()) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT state FROM members WHERE run=?', (run,)).fetchone()
+            if row is None:
+                raise KeyError(run)
+            state = json.loads(row[0])
+            if state.get('orderSizing', dict(buy=None, sell=None)) == sizing:
+                return
+            enabled, revision = self.control(conn, run)
+            state['orderSizing'] = sizing
+            conn.execute('UPDATE members SET state=? WHERE run=?', (json.dumps(state, ensure_ascii=False), run))
+            conn.execute('INSERT INTO run_controls VALUES (?, ?, ?) ON CONFLICT(run) DO UPDATE SET '
+                         'revision=excluded.revision', (run, enabled, revision + 1))
 
     def summary(self, run):
         with closing(self.connect()) as conn, conn:

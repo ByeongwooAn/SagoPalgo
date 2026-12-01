@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from market import KST
 from runtime import Runtime, handler
 from shared_account import RunChanged
-from strategy import D
+from strategy import D, day_state
 
 
 GROUP = Path(__file__).resolve().parents[1] / 'trials/shared-2026-11-30.json'
@@ -70,6 +70,25 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.restore().set_enabled(run, True)['enabled'])
         self.assertEqual(next(row[3] for row in self.account.runs() if row[0] == run), 2)
 
+    def test_sizing_reload_keeps_existing_pending_order_and_reservation(self):
+        run = self.runtime.register('NASDAQ', 'MSFT')['runId']
+        state = self.account.load(run)
+        state['pending'] = dict(side='BUY', budget='100000', spent='0')
+        day_state(state, AT.date())['last_price'] = '537810.1500'
+        self.account.save(run, state, revision=0)
+        sizing = dict(buy=dict(mode='SHARES', value='2'), sell=dict(mode='KRW', value='30000'))
+
+        updated = self.runtime.set_order_sizing(run, sizing)
+        self.assertTrue(updated['enabled'])
+        self.assertEqual(updated['referencePriceKrw'], '537810.1500')
+        self.assertEqual(self.restore().register('NASDAQ', 'MSFT')['orderSizing'], sizing)
+        self.assertEqual(self.account.load(run)['pending'], state['pending'])
+        self.assertEqual(self.account.summary(run)['reservedCash'], '100000')
+        with self.assertRaises(RunChanged):
+            self.account.save(run, state, lambda _: self.fail('stale worker executed'), revision=0)
+        self.runtime.set_order_sizing(run, sizing)
+        self.assertEqual(next(row[3] for row in self.account.runs() if row[0] == run), 1)
+
     def test_internal_api_does_not_accept_invalid_or_expired_registrations(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), handler(self.runtime))
         self.addCleanup(server.server_close)
@@ -86,6 +105,18 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(len(send()), 6)
         run = send('/KRX/035420', 'PUT')['runId']
         self.assertFalse(send(f'/{run}/state', 'PUT', b'{"enabled":false}')['enabled'])
+        sizing = b'{"buy":{"mode":"SHARES","value":"3"},"sell":null}'
+        updated = send(f'/{run}/order-sizing', 'PUT', sizing)
+        self.assertEqual(updated['orderSizing'], json.loads(sizing))
+        self.assertFalse(updated['enabled'])
+        self.assertIsNone(updated['referencePriceKrw'])
+        for body in (b'{"buy":{"mode":"KRW","value":"1.5"},"sell":null}',
+                     b'{"buy":{"mode":"SHARES","value":2},"sell":null}', b'{"buy":null}'):
+            with self.assertRaises(HTTPError) as invalid_sizing:
+                send(f'/{run}/order-sizing', 'PUT', body)
+            self.assertEqual(invalid_sizing.exception.code, 400)
+        self.assertEqual(send(f'/{run}/order-sizing', 'PUT', b'{"buy":null,"sell":null}')['orderSizing'],
+                         dict(buy=None, sell=None))
         with self.assertRaises(HTTPError) as invalid:
             send(f'/{run}/state', 'PUT', b'{"enabled":"true"}')
         self.assertEqual(invalid.exception.code, 400)

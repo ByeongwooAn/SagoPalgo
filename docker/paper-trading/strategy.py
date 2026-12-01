@@ -36,17 +36,17 @@ class Costs:
     def proceeds(self, gross):
         return gross - self.fee(gross) - self.tax(gross)
 
-    def affordable(self, budget, price):
-        # Find the largest 0.0001-share lot whose rounded fee fits the cash budget.
-        low, high = 0, int(budget / (price * UNIT))
+    def affordable(self, budget, price, unit=UNIT):
+        # Find the largest lot whose rounded fee fits the cash budget.
+        low, high = 0, int(budget / (price * unit))
         while low < high:
             middle = (low + high + 1) // 2
-            gross = middle * UNIT * price
+            gross = middle * unit * price
             if gross + self.fee(gross) <= budget:
                 low = middle
             else:
                 high = middle - 1
-        return low * UNIT
+        return low * unit
 
 
 def initial_state(cash, started):
@@ -105,6 +105,9 @@ def finish_order(state, day, at, reason):
         return
     if order['side'] == 'BUY' and D(order['filled']) > 0:
         state['last_buy'] = str(D(order['gross']) / D(order['filled']))
+    if order['side'] == 'SELL' and order.get('sizing'):
+        # A size-limited sale can end while the position remains open.
+        state['liquidation'] = None
     if order.get('seed'):
         seed = state['seed_order']
         if D(order['filled']) > 0:
@@ -115,6 +118,31 @@ def finish_order(state, day, at, reason):
     day['events'].append(dict(kind=reason, id=order['id'], at=at.isoformat(), side=order['side'],
                               remaining=order['remaining']))
     state['pending'] = None
+
+
+def order_limits(state, evidence, tick, costs, amount, buying_power, sizing):
+    available = D(state['cash']) if buying_power is None else buying_power
+    if evidence['side'] == 'SELL':
+        held = D(state['quantity'])
+        if sizing is None:
+            return min(amount, available), None
+        value = D(sizing['value'])
+        if sizing['mode'] == 'SHARES':
+            qty = min(value, held.to_integral_value(rounding=ROUND_DOWN))
+        else:
+            qty = min(held, (value / tick.price).quantize(UNIT, rounding=ROUND_DOWN))
+        return (ZERO, qty) if qty else None
+
+    if sizing and sizing['mode'] == 'SHARES':
+        qty = D(sizing['value'])
+        gross = qty * tick.price
+        if gross + costs.fee(gross) > available:
+            return None
+        limit = D(evidence['threshold'])
+        # Allow for one rounded fee per share across partial fills.
+        return min(available, qty * (limit + costs.fee(limit))), qty
+    budget = min(amount if sizing is None else D(sizing['value']), available)
+    return (budget, None) if costs.affordable(budget, tick.price) else None
 
 
 def apply_tick(state, day, tick, costs, amount, buying_power=None):
@@ -145,13 +173,23 @@ def apply_tick(state, day, tick, costs, amount, buying_power=None):
     if order is None:
         if evidence is None:
             return
-        budget = min(amount, D(state['cash']) if buying_power is None else buying_power)
-        if evidence['side'] == 'BUY' and not costs.affordable(budget, tick.price):
-            day['issues']['가상 현금으로 최소 수량 매수 불가'] = 1
+        sizing = state.get('orderSizing', {}).get(evidence['side'].lower())
+        limits = order_limits(state, evidence, tick, costs, amount, buying_power, sizing)
+        if limits is None:
+            if evidence['side'] == 'BUY':
+                reason = ('가상 현금으로 주문 수량 매수 불가' if sizing and sizing['mode'] == 'SHARES'
+                          else '가상 현금으로 최소 수량 매수 불가')
+            else:
+                reason = '설정 금액 또는 보유 수량으로 최소 수량 매도 불가'
+            day['issues'][reason] = 1
             return
+        budget, remaining = limits
         order = dict(**evidence, id=state['next_id'], at=tick.at.isoformat(),
-                     price=str(tick.price), budget=str(budget), remaining=None,
+                     price=str(tick.price), budget=str(budget),
+                     remaining=None if remaining is None else str(remaining),
                      filled='0', gross='0', spent='0')
+        if sizing is not None:
+            order['sizing'] = sizing
         state['next_id'] += 1
         state['pending'] = order
         day['events'].append(dict(kind='신호', **order))
@@ -164,20 +202,37 @@ def apply_tick(state, day, tick, costs, amount, buying_power=None):
         return
 
     buying = order['side'] == 'BUY'
+    sizing = order.get('sizing')
+    whole = sizing is not None and sizing['mode'] == 'SHARES'
+    unit = D(1) if whole else UNIT
     if buying:
         available = D(order['budget']) - D(order['spent'])
-        affordable = costs.affordable(available, tick.price)
-        remaining = affordable if order['remaining'] is None else min(D(order['remaining']), affordable)
+        affordable = costs.affordable(available, tick.price, unit)
+        remaining = affordable if order['remaining'] is None else D(order['remaining'])
+        if not whole:
+            remaining = min(remaining, affordable)
+        executable = min(remaining, affordable)
     else:
         remaining = D(state['quantity'])
-    qty = min(remaining, tick.volume.quantize(UNIT, rounding=ROUND_DOWN))
-    if not qty:
+        if whole:
+            remaining = min(D(order['remaining']), remaining.to_integral_value(rounding=ROUND_DOWN))
+        elif sizing is not None:
+            amount_left = D(sizing['value']) - D(order['gross'])
+            remaining = min(remaining, (amount_left / tick.price).quantize(UNIT, rounding=ROUND_DOWN))
+        executable = remaining
+    volume = tick.volume.quantize(unit, rounding=ROUND_DOWN)
+    if not executable or (not volume and not whole):
         finish_order(state, day, tick.at, '수량 또는 가상 현금 부족으로 잔량 취소')
         return
+    if not volume:
+        return
 
+    qty = min(executable, volume)
     gross = qty * tick.price
     fee = costs.fee(gross)
     tax = ZERO if buying else costs.tax(gross)
+    if not buying and sizing is not None and gross <= fee + tax:
+        return
     cash, held, cost = (D(state[key]) for key in ('cash', 'quantity', 'cost'))
     realized = ZERO
     if buying:
