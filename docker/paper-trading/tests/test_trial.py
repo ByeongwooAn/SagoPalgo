@@ -133,6 +133,7 @@ class FakeMarket:
         self.base = D(1000000)
         self.price = D(900000)
         self.close_price = None
+        self.close_evidence = None
 
     def is_open(self, day):
         return True
@@ -149,8 +150,97 @@ class FakeMarket:
     def close(self, day):
         return self.close_price
 
+    def corroborate_prior_close(self, prior_close, hold_day, base):
+        return self.close_evidence
+
 
 class Integration(unittest.TestCase):
+    def test_rechecks_a_persisted_krx_hold_and_waits_for_a_new_tick(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            next_day = DAY + timedelta(days=1)
+            cfg = root / 'test.json'
+            cfg.write_text(json.dumps(dict(id='test-trial', symbol='000660', name='SK하이닉스',
+                cash='1000000', order_amount='100000', fee_bps='5', sell_tax_bps='20',
+                sessions={str(day): ['09:00', '15:30'] for day in (DAY, next_day)})), encoding='utf-8')
+            clock = [START]
+            market = FakeMarket(clock)
+            args = (cfg, root / 'state', root / 'reports', lambda *_: market, lambda: clock[0])
+            first = Trial(*args)
+            self.addCleanup(first.lock.close)
+            first.step()
+            clock[0] += timedelta(seconds=10)
+            first.step()
+            clock[0] = START.replace(hour=15, minute=32)
+            market.close_price = D(1000000)
+            first.step()
+            report = root / 'reports/test-trial/daily' / f'{DAY}.md'
+            original_report = report.read_text(encoding='utf-8')
+            orig_events = list(first.state['days'][str(DAY)]['events'])
+            self.assertEqual(sum(event['kind'] == '체결' for event in orig_events), 1)
+            market.base = D(1037000)
+            market.price = D(850000)
+            clock[0] = START + timedelta(days=1)
+            self.assertEqual(first.step(), '기준가 확인 필요')
+            self.assertIsNotNone(first.state['hold'])
+            first.lock.close()
+
+            trial = Trial(*args)
+            self.addCleanup(trial.lock.close)
+            with patch.object(market, 'corroborate_prior_close', wraps=market.corroborate_prior_close) as verify:
+                self.assertEqual(trial.step(), '기준가 확인 필요')
+                clock[0] += timedelta(seconds=10)
+                self.assertEqual(trial.step(), '기준가 확인 필요')
+                self.assertEqual(verify.call_count, 1)
+            market.close_evidence = START.replace(hour=15, minute=32)
+            clock[0] += timedelta(minutes=5)
+            self.assertEqual(trial.step(), '정규장 관측')
+            self.assertIsNone(trial.state['hold'])
+            self.assertEqual(trial.state['days'][str(next_day)]['observations'], 0)
+            self.assertEqual(trial.state['days'][str(next_day)]['prior'], '1037000')
+            self.assertEqual(trial.state['days'][str(DAY)]['events'], orig_events)
+            revised = report.read_text(encoding='utf-8')
+            self.assertIn('종가 1,000,000.00원 → 1,037,000.00원', revised)
+            self.assertNotEqual(
+                next(line for line in original_report.splitlines() if line.startswith('- **일일 순손익')),
+                next(line for line in revised.splitlines() if line.startswith('- **일일 순손익')))
+            trial.lock.close()
+
+            restarted = Trial(*args)
+            self.addCleanup(restarted.lock.close)
+            restarted.step()
+            self.assertEqual(restarted.state['days'][str(next_day)]['observations'], 0)
+            clock[0] += timedelta(seconds=10)
+            restarted.step()
+            self.assertEqual(restarted.state['days'][str(next_day)]['observations'], 1)
+            self.assertEqual(restarted.state['pending']['side'], 'BUY')
+            self.assertEqual(len(restarted.state['basis_recoveries']), 1)
+
+    def test_corroboration_requires_the_unadjusted_daily_basis_and_one_closing_bar(self):
+        market = object.__new__(KisMarket)
+        hold_day = DAY + timedelta(days=3)
+        close = START.replace(hour=15, minute=30)
+        daily = {'stck_clpr': '1260000', 'prdy_vrss': '23000', 'flng_cls_code': '00',
+                 'prtt_rate': '0.00', 'mod_yn': 'N', 'revl_issu_reas': ''}
+        rows = {DAY: {'stck_clpr': '1237000'}, hold_day: daily}
+        minutes = [
+            {'stck_bsop_date': '20261127', 'stck_cntg_hour': '151900', 'stck_prpr': '1201000', 'cntg_vol': '10'},
+            {'stck_bsop_date': '20261127', 'stck_cntg_hour': '153200', 'stck_prpr': '1237000', 'cntg_vol': '100'},
+        ]
+        market.daily_rows = lambda *_: rows
+        market.domestic = lambda *_args, **_kwargs: {'output2': minutes}
+        base = D(1237000)
+        self.assertEqual(market.corroborate_prior_close(close, hold_day, base), close + timedelta(minutes=2))
+        for field, value in [('flng_cls_code', '01'), ('prtt_rate', '0.50'), ('mod_yn', 'Y'),
+                             ('prdy_vrss', '24000'), ('revl_issu_reas', '조정')]:
+            with self.subTest(field=field), patch.dict(daily, {field: value}):
+                self.assertIsNone(market.corroborate_prior_close(close, hold_day, base))
+        minutes.append(dict(minutes[-1], stck_cntg_hour='153000', stck_prpr='1235000'))
+        self.assertIsNone(market.corroborate_prior_close(close, hold_day, base))
+        minutes.pop()
+        minutes[-1]['stck_cntg_hour'] = '154000'
+        self.assertIsNone(market.corroborate_prior_close(close, hold_day, base))
+
     def test_nasdaq_trades_keep_the_same_session_across_korea_midnight(self):
         market = object.__new__(KisNasdaqMarket)
         market.krw_per_usd, market.identity = D(1500), 'DNASNVDA'
@@ -187,11 +277,19 @@ class Integration(unittest.TestCase):
             self.assertEqual(run.step(), '정규장 관측')
             self.assertIn(str(target), run.state['days'])
             self.assertNotIn('2026-12-01', run.state['days'])
+            market.base += D('0.15')
+            clock[0] += timedelta(seconds=10)
+            self.assertEqual(run.step(), '기준가 확인 필요')
+            with patch.object(market, 'corroborate_prior_close') as verify:
+                clock[0] += timedelta(minutes=5)
+                self.assertEqual(run.step(), '기준가 확인 필요')
+                verify.assert_not_called()
             clock[0] = datetime(2026, 12, 1, 6, 2, tzinfo=KST)
             market.close_price = D('940000')
             self.assertEqual(run.step(), '종료')
             report = root / 'reports/test-nvda/daily/2026-11-30.md'
             self.assertIn('고정 환율 1 USD = 1,500.00원', report.read_text(encoding='utf-8'))
+            self.assertIn('NASDAQ 기준가', report.read_text(encoding='utf-8'))
 
     def test_restart_retains_pending_and_emits_daily_and_final_reports(self):
         with tempfile.TemporaryDirectory() as folder:

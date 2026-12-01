@@ -20,6 +20,7 @@ from strategy import (Costs, D, PREVIOUS_CLOSE_RULE, SMA_RULE, apply_tick, day_s
 
 POLL_SECONDS = 10
 GAP_SECONDS = 30
+BASIS_RECHECK_INTERVAL = timedelta(minutes=5)
 LOG = logging.getLogger('paper-trial')
 
 
@@ -95,6 +96,7 @@ class Trial:
         else:
             self.market = KisMarket(cfg['symbol'], token_path)
         self.last_close_attempt = {}
+        self.last_basis_check = None
         self.last_issue = None
         self.last_status = None
 
@@ -142,6 +144,53 @@ class Trial:
             daily['entry_average'] = str(sum(price for _, price in closes) / 5)
             daily['entry_closes'] = [[session.isoformat(), str(price)] for session, price in closes]
 
+    def recheck_basis(self, at):
+        hold = self.state['hold']
+        if self.market_name != 'KRX' or hold is None:
+            return
+        if self.last_basis_check is not None and at - self.last_basis_check < BASIS_RECHECK_INTERVAL:
+            return
+        self.last_basis_check = at
+        held_day = self.state['days'].get(hold['day'], {})
+        prior = held_day.get('prior_date')
+        if prior is None or held_day.get('prior') != hold['prior']:
+            return
+        previous_day = date.fromisoformat(prior)
+        hold_day = date.fromisoformat(hold['day'])
+        if previous_day >= hold_day or previous_day not in self.sessions:
+            return
+        mark = self.state['days'].get(prior, {}).get('close')
+        if not mark or mark['price'] is None or D(mark['price']) != D(hold['prior']):
+            return
+        base = D(hold['base'])
+        try:
+            close_bar = self.market.corroborate_prior_close(self.sessions[previous_day][1], hold_day, base)
+        except DataError as exc:
+            LOG.warning('%s', exc)
+            return
+        if close_bar is None:
+            return
+
+        resolved = self.clock().astimezone(KST)
+        self.state.setdefault('basis_recoveries', []).append(dict(
+            hold_day=hold['day'], close_day=prior, old_price=mark['price'], new_price=str(base),
+            old_close_asof=mark['asof'], close_bar_at=close_bar.isoformat(), resolved_at=resolved.isoformat()))
+        mark.update(price=str(base), asof=resolved.isoformat())
+        held_day['prior'] = str(base)
+        if held_day.get('entry_average') is not None:
+            rows = held_day['entry_closes']
+            for row in rows:
+                if row[0] == prior:
+                    row[1] = str(base)
+            held_day['entry_average'] = str(sum(D(row[1]) for row in rows) / len(rows))
+        pending = self.state['pending']
+        if pending is not None and not pending.get('seed'):
+            finish_order(self.state, day_state(self.state, at.date()), resolved, '기준가 정정으로 잔량 취소')
+        self.state['hold'] = None
+        self.last_issue = None
+        self.save()
+        LOG.info('%s 종가 %s원 → %s원 정정, 기준가 보류 해제', prior, hold['prior'], base)
+
     def monitor(self, day, opening, closing):
         daily = day_state(self.state, day)
         try:
@@ -153,6 +202,7 @@ class Trial:
             base, tick = self.market.live(day, opening, closing)
             if base != D(daily['prior']):
                 self.state['hold'] = dict(day=str(day), prior=daily['prior'], base=str(base))
+                self.last_basis_check = None
                 raise DataError('기준가 변경 확인 필요로 전략 중지')
         except DataError as exc:
             self.add_issue(daily, str(exc))
@@ -163,6 +213,9 @@ class Trial:
             return
         start = datetime.fromisoformat(self.state['started']).replace(microsecond=0)
         if tick.at < start:
+            return
+        recoveries = self.state.get('basis_recoveries')
+        if recoveries and tick.at <= datetime.fromisoformat(recoveries[-1]['resolved_at']):
             return
         previous = datetime.fromisoformat(daily['last']) if daily['last'] else max(start, opening)
         if tick.at - previous > timedelta(seconds=GAP_SECONDS):
@@ -221,7 +274,9 @@ class Trial:
         for day, (opening, closing) in sorted(self.sessions.items()):
             if at >= closing + timedelta(minutes=2):
                 self.capture_close(day, opening, closing, at)
-        status = '대기'
+        if at < self.finish_at:
+            self.recheck_basis(at)
+        status = '기준가 확인 필요' if self.state['hold'] else '대기'
         if at >= self.finish_at:
             status = '종료'
             seed = self.state.get('seed_order')

@@ -81,7 +81,16 @@ def daily_report(config, day, daily, totals, change, state):
     info += [f'- {issue} ({count}회)' for issue, count in daily['issues'].items()]
     if state['hold'] and day >= state['hold']['day']:
         hold = state['hold']
-        info += [f"- 기준가 대조 중지 · {hold['day']} 직전 종가 {money(hold['prior'])}, KRX 기준가 {money(hold['base'])}"]
+        market = config.get('market', 'KRX')
+        info += [f"- 기준가 대조 중지 · {hold['day']} 직전 종가 {money(hold['prior'])}, {market} 기준가 {money(hold['base'])}"]
+    for recovery in state.get('basis_recoveries', ()):
+        if day in {recovery['close_day'], recovery['hold_day']}:
+            info += [
+                f"- 기준가 재검증 · {recovery['close_day']} 종가 {money(recovery['old_price'])} → "
+                f"{money(recovery['new_price'])} · 보류 해제 `{recovery['resolved_at']}`",
+                f"- 근거 KIS KRX 원주가 일봉, 기준가 대조 및 마감 분봉 `{recovery['close_bar_at']}` · "
+                f"기존 종가 수신 `{recovery['old_close_asof'] or '없음'}`",
+            ]
     return '\n'.join(info).rstrip() + '\n'
 
 
