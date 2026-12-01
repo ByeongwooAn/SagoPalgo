@@ -81,6 +81,99 @@ void main() {
     expect(await repository.fetchAutomatedSnapshot(), isNull);
   });
 
+  testWidgets('opens saved daily and final reports in the correct scope', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const run = '2026-11-27-000660';
+    const day = '2026-11-30';
+    const reportsPath = '/api/v1/paper-trading/automated/reports';
+    var sharedFinalPublished = false;
+    final repository = SpringPaperTradingRepository(
+      accessToken: 'test',
+      config: ApiConfig(baseUrl: 'https://example.test'),
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
+        final path = request.url.path;
+        final query = request.url.queryParameters;
+        final shared = query['shared'] == 'true';
+        if (path.startsWith(reportsPath)) {
+          expect(query, shared ? {'shared': 'true'} : {'runId': run});
+        }
+        final data = switch (path) {
+          '/api/v1/paper-trading/automated' => _dashboard(online: false),
+          reportsPath => {
+            'tradingDays': shared && !sharedFinalPublished ? [] : [day],
+            'finalAvailable': shared && sharedFinalPublished,
+            'sharedEnabled': true,
+          },
+          '$reportsPath/$day' => {
+            'reportId': day,
+            'markdown': shared
+                ? '# 공유 계좌 일별 요약\n\n- **일일 순손익 300원**'
+                : '# SK하이닉스 일별 요약\n\n## 주문과 체결\n\n'
+                      '- 근거 최초 모의매수\n- 결과 0.0833주\n- **일일 순손익 -135원**',
+          },
+          '$reportsPath/final' when shared && sharedFinalPublished => {
+            'reportId': 'final',
+            'markdown':
+                '# 공유 계좌 최종 보고서\n\n'
+                '- **최종 순손익 300원**\n\n'
+                '| 거래일 | 일일 순손익 | 마감 순자산 |\n'
+                '| --- | ---: | ---: |\n'
+                '| [$day](daily/$day.md) | 300원 | 2,000,300원 |',
+          },
+          _ => throw StateError('Unexpected report request $path'),
+        };
+        return http.Response(
+          jsonEncode({'success': true, 'data': data}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: AutomatedPaperTradingScreen(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('보고서'));
+    await tester.pumpAndSettle();
+    expect(find.text('테스트 종료 후 생성 예정'), findsOneWidget);
+    expect(
+      tester
+          .widget<ListTile>(find.widgetWithText(ListTile, '테스트 최종 보고서'))
+          .onTap,
+      isNull,
+    );
+    await tester.tap(find.text(day));
+    await tester.pumpAndSettle();
+    expect(find.text('SK하이닉스 일별 요약'), findsOneWidget);
+    expect(find.text('주문과 체결'), findsOneWidget);
+    expect(find.textContaining('근거 최초 모의매수'), findsOneWidget);
+    expect(find.textContaining('결과 0.0833주'), findsOneWidget);
+    expect(find.textContaining('일일 순손익 -135원'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('공유 계좌'));
+    await tester.pumpAndSettle();
+    expect(find.text('저장된 일별 보고서가 없습니다.'), findsOneWidget);
+    sharedFinalPublished = true;
+    await tester.tap(find.byTooltip('보고서 새로고침'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('테스트 최종 보고서'));
+    await tester.pumpAndSettle();
+    expect(find.text('공유 계좌 최종 보고서'), findsOneWidget);
+    expect(find.textContaining('최종 순손익 300원'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, day));
+    await tester.pumpAndSettle();
+    expect(find.text('공유 계좌 일별 요약'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('shows shared cash and a manual fill without a price threshold', (
     tester,
   ) async {
@@ -202,6 +295,7 @@ Map<String, Object> _dashboard({required bool online}) => {
   'available': true,
   'online': online,
   'snapshot': {
+    'runId': '2026-11-27-000660',
     'stockCode': '000660',
     'stockName': 'SK하이닉스',
     'status': '정규장 관측',

@@ -174,6 +174,17 @@ class PaperTrade {
   }
 }
 
+class AutomatedPaperReportIndex {
+  AutomatedPaperReportIndex.fromJson(Map<String, dynamic> json)
+    : tradingDays = List<String>.unmodifiable(json['tradingDays'] as List),
+      finalAvailable = json['finalAvailable'] == true,
+      sharedEnabled = json['sharedEnabled'] == true;
+
+  final List<String> tradingDays;
+  final bool finalAvailable;
+  final bool sharedEnabled;
+}
+
 class AutomatedPaperSnapshot {
   AutomatedPaperSnapshot.fromJson(
     Map<String, dynamic> json, {

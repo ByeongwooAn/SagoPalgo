@@ -723,6 +723,10 @@ KRW 매수·매도는 32자리 소문자 16진수 `requestId`를 필수 입력�
 
 공유 계좌 실행의 `data.snapshot.sharedAccount`에는 시작 현금, 총 납입 자본금 `paidInCapital`, 누적 추가 입금 `depositedCash`, 현금, 예약 현금, 주문 가능 현금, 순자산 및 선택 종목의 `seedOrder`가 있습니다. `portfolio.initialCash`는 최초 시작 현금입니다. `portfolio.cash`, `netAsset`은 공유 계좌를 나타내며, 보유 수량 및 실현·미실현손익은 선택 종목의 수치입니다. 사용자 요청으로 등록한 초기 모의매수 체결의 `threshold`는 비어 있습니다.
 
+`GET /api/v1/paper-trading/automated/reports`는 개인 모드의 일별 거래일 목록 `data.tradingDays`를 최신순으로 반환합니다. `data.finalAvailable`은 최종 보고서가 저장되었는지, `data.sharedEnabled`는 공유 계좌 보고서 폴더가 서버에 설정되었는지 나타냅니다. `GET /api/v1/paper-trading/automated/reports/{reportId}`는 `YYYY-MM-DD` 거래일 또는 `final`에 해당하는 `data.reportId`와 UTF-8 보고서 본문 `data.markdown`을 반환합니다.
+
+두 보고서 조회 모두 `runId` 생략 시 서버의 기본 종목 실행을 읽습니다. 허용된 `runId`를 지정하면 종목 실행을, `shared=true`만 지정하면 서버에 설정된 공유 계좌를 조회합니다. 저장된 보고서는 작업자 갱신 상태와 무관하게 조회할 수 있습니다. 생성된 파일이 없는 실행은 빈 목록으로 나타나며, 없는 본문과 허용되지 않은 범위는 `RESOURCE_NOT_FOUND`를 반환합니다. [보고서 운영 문서](../paper-trading/README.md)
+
 ### 14.2 AI 신호 모의매수
 
 `POST /api/v1/paper-trading/recommendations/{recommendationId}/buy`
