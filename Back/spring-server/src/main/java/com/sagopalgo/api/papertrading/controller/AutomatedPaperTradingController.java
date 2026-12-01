@@ -21,6 +21,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -40,6 +41,7 @@ public class AutomatedPaperTradingController {
     private static final int MAX_SNAPSHOT_BYTES = 1024 * 1024;
     private static final int MAX_REPORT_BYTES = 1024 * 1024;
     private static final Pattern TRADING_DAY = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
+    private static final Pattern REGISTERED_RUN = Pattern.compile("auto-(?:krx-[0-9]{6}|nasdaq-[a-z]{1,5})");
     private static final String URL = "/api/v1/paper-trading/automated";
 
     private final ObjectMapper objectMapper;
@@ -149,7 +151,7 @@ public class AutomatedPaperTradingController {
 
     private Path reportFolder(String selectedRun, boolean shared) {
         String id = selectedRun == null ? runId : selectedRun;
-        if (root == null || (shared ? selectedRun != null || sharedReportId == null : !runIds.contains(id))) {
+        if (root == null || (shared ? selectedRun != null || sharedReportId == null : !allowedRuns().contains(id))) {
             throw reportNotFound();
         }
         return root.resolve(shared ? sharedReportId : id);
@@ -176,11 +178,15 @@ public class AutomatedPaperTradingController {
     }
 
     private DashboardResponse readDashboard(String selectedRun) {
-        if (root == null || (selectedRun != null && !runIds.contains(selectedRun))) {
+        if (root == null) {
+            return new DashboardResponse(false, false, null, List.of());
+        }
+        var allowed = allowedRuns();
+        if (selectedRun != null && !allowed.contains(selectedRun)) {
             return new DashboardResponse(false, false, null, List.of());
         }
         var available = new LinkedHashMap<String, LoadedDashboard>();
-        for (String id : runIds) {
+        for (String id : allowed) {
             var dashboard = load(id);
             if (dashboard != null) {
                 available.put(id, dashboard);
@@ -197,8 +203,27 @@ public class AutomatedPaperTradingController {
             : new DashboardResponse(true, selected.online(), selected.snapshot(), runs);
     }
 
+    private LinkedHashSet<String> allowedRuns() {
+        var allowed = new LinkedHashSet<>(runIds);
+        if (Files.isDirectory(root)) {
+            try (var files = Files.list(root)) {
+                files.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                    .map(path -> path.getFileName().toString())
+                    .filter(id -> REGISTERED_RUN.matcher(id).matches()).sorted().limit(24)
+                    .forEach(allowed::add);
+            } catch (IOException | UncheckedIOException exception) {
+                throw new ApiException(ErrorCode.INTERNAL_ERROR, exception);
+            }
+        }
+        return allowed;
+    }
+
     private LoadedDashboard load(String id) {
-        try (var file = Files.newInputStream(root.resolve(id).resolve("dashboard.json"))) {
+        Path folder = root.resolve(id);
+        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        try (var file = Files.newInputStream(folder.resolve("dashboard.json"), LinkOption.NOFOLLOW_LINKS)) {
             byte[] bytes = file.readNBytes(MAX_SNAPSHOT_BYTES + 1);
             if (bytes.length > MAX_SNAPSHOT_BYTES) {
                 return null;

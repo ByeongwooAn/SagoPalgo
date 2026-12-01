@@ -719,9 +719,21 @@ KRW 매수·매도는 32자리 소문자 16진수 `requestId`를 필수 입력�
 
 응답은 `summary`, `positions`, `trades`를 포함합니다. `summary`에는 초기 자본, 현금, 포지션 평가액, 총자산, 실현·평가·총손익, 수익률, 완료 매도 횟수, 승률, 최대 단일 손실, 회전율이 포함됩니다. 포지션 현재가를 조회할 수 없을 때는 평균 매수가로 평가하되 Provider를 `FALLBACK`으로 표시합니다.
 
-`GET /api/v1/paper-trading/automated`는 개인 모드에서 독립 자동 모의매매의 공개 요약을 조회합니다. `data.runs`는 서버에서 활성화한 실행 중 자료가 있는 실행 ID·종목·시장 목록입니다. `?runId=2026-11-30-aapl`로 허용된 실행을 선택할 수 있고, 기본값은 서버의 기본 실행입니다. `data.available`과 `data.online`은 요약 존재 여부와 작업자 갱신 여부입니다. `data.snapshot`은 종목·시장·거래일·`entry`·`portfolio`·`fillCount`·최근 `fills` 최대 100건·`closedDays` 최대 30일을 반환합니다. 금액과 수량은 10진 문자열이며 `krwPerUsd`가 있는 실행은 고정 환율로 환산한 원화 원장입니다. 갱신이 120초를 넘으면 마지막 데이터를 `online=false`로 제공합니다. [자동 모의매매 문서](../paper-trading/README.md)
+### 자동 모의매매 현황과 보고서
 
-공유 계좌 실행의 `data.snapshot.sharedAccount`에는 시작 현금, 총 납입 자본금 `paidInCapital`, 누적 추가 입금 `depositedCash`, 현금, 예약 현금, 주문 가능 현금, 순자산 및 선택 종목의 `seedOrder`가 있습니다. `portfolio.initialCash`는 최초 시작 현금입니다. `portfolio.cash`, `netAsset`은 공유 계좌를 나타내며, 보유 수량 및 실현·미실현손익은 선택 종목의 수치입니다. 사용자 요청으로 등록한 초기 모의매수 체결의 `threshold`는 비어 있습니다.
+`GET /api/v1/paper-trading/automated`는 개인 모드에서 자동 모의매매 요약을 조회합니다. `data.runs`는 기존 실행과 앱에서 등록한 실행 중 게시된 요약이 있는 실행 ID·종목·시장 목록입니다. `?runId=2026-11-30-aapl`로 허용된 실행을 선택할 수 있고, 기본값은 서버의 기본 실행입니다. `data.available`과 `data.online`은 요약 존재 여부와 작업자 갱신 여부입니다. `data.snapshot`은 종목·시장·거래일·`entry`·`portfolio`·`fillCount`·최근 `fills` 최대 100건·`closedDays` 최대 30일을 반환합니다. 금액과 수량은 10진 문자열이며 `krwPerUsd`가 있는 실행은 고정 환율로 환산한 원화 원장입니다. 갱신이 120초를 넘으면 마지막 데이터를 `online=false`로 제공합니다. [자동 모의매매 문서](../paper-trading/README.md)
+
+공유 계좌 실행의 `data.snapshot.sharedAccount`에는 시작 현금, 총 납입 자본금 `paidInCapital`, 누적 추가 입금 `depositedCash`, 현금, 예약 현금, 주문 가능 현금, 순자산 및 선택 종목의 `seedOrder`가 있습니다. 최초 주문 예약이 없는 실행의 `seedOrder`는 `null`입니다. `portfolio.initialCash`는 최초 시작 현금입니다. `portfolio.cash`, `netAsset`은 공유 계좌를 나타내며, 보유 수량 및 실현·미실현손익은 선택 종목의 수치입니다. 사용자 요청으로 등록한 초기 모의매수 체결의 `threshold`는 비어 있습니다.
+
+개인 모드의 자동 모의매매 종목 관리 API는 다음과 같습니다.
+
+| 경로 | 요청과 응답 |
+| --- | --- |
+| `GET /api/v1/paper-trading/automated/runs` | `data`에 `runId`·`stockCode`·`stockName`·`market`·`enabled`·`expired` 배열을 반환합니다. |
+| `PUT /api/v1/paper-trading/automated/runs/{market}/{symbol}` | 시험 프로필을 적용해 종목을 등록합니다. 같은 시장·종목을 다시 요청하면 기존 실행 상태를 반환합니다. |
+| `PUT /api/v1/paper-trading/automated/runs/{runId}/state` | JSON `{"enabled":false}`로 해당 종목의 모의매매를 중지하고 모의 미체결 예약을 해제합니다. `true`는 재개합니다. 보유 수량은 유지하며 저장된 상태를 반환합니다. |
+
+시장·코드 형식이 잘못됐거나 시험 거래일이 없으면 `VALIDATION_ERROR`, 실행 ID가 없으면 `RESOURCE_NOT_FOUND`입니다. 내부 런타임 응답이 없으면 `PAPER_RUNTIME_UNAVAILABLE`을 반환합니다. 변경 요청에서 응답을 받지 못했을 때는 종목 목록을 다시 조회해 저장 여부를 확인합니다.
 
 `GET /api/v1/paper-trading/automated/reports`는 개인 모드의 일별 거래일 목록 `data.tradingDays`를 최신순으로 반환합니다. `data.finalAvailable`은 최종 보고서가 저장되었는지, `data.sharedEnabled`는 공유 계좌 보고서 폴더가 서버에 설정되었는지 나타냅니다. `GET /api/v1/paper-trading/automated/reports/{reportId}`는 `YYYY-MM-DD` 거래일 또는 `final`에 해당하는 `data.reportId`와 UTF-8 보고서 본문 `data.markdown`을 반환합니다.
 

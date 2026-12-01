@@ -1,36 +1,32 @@
 name: sagopalgo-paper-trading
 
-x-trial-service: &trial-service
-  image: sagopalgo-paper-trading-trial
-  restart: unless-stopped
-  environment:
-    SAGOPALGO_KIS_BASE_URL: ${SAGOPALGO_KIS_BASE_URL:?KIS market-data URL required}
-    SAGOPALGO_KIS_APP_KEY: ${SAGOPALGO_KIS_APP_KEY:?KIS market-data app key required}
-    SAGOPALGO_KIS_APP_SECRET: ${SAGOPALGO_KIS_APP_SECRET:?KIS market-data app secret required}
-  volumes:
-    - trial-state:/state
-    - ./docs/paper-trading/reports:/reports
-
 services:
-  trial:
-    <<: *trial-service
+  runtime:
+    image: sagopalgo-paper-trading-trial
     build: ./docker/paper-trading
-    command: ["python", "worker.py", "--config", "trials/${SAGOPALGO_PAPER_TRIAL_ID:-2026-11-27-000660}.json", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
-  samsung:
-    <<: *trial-service
-    command: ["python", "worker.py", "--config", "trials/2026-11-30-005930.json", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
-  hyundai-motor:
-    <<: *trial-service
-    command: ["python", "worker.py", "--config", "trials/2026-11-30-005380.json", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
-  hyundai-mobis:
-    <<: *trial-service
-    command: ["python", "worker.py", "--config", "trials/2026-11-30-012330.json", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
-  nvidia:
-    <<: *trial-service
-    command: ["python", "worker.py", "--config", "trials/2026-11-30-nvda.json", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
-  apple:
-    <<: *trial-service
-    command: ["python", "worker.py", "--config", "trials/2026-11-30-aapl.json", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
+    restart: unless-stopped
+    command: ["python", "runtime.py", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
+    environment:
+      SAGOPALGO_KIS_BASE_URL: ${SAGOPALGO_KIS_BASE_URL:?KIS market-data URL required}
+      SAGOPALGO_KIS_APP_KEY: ${SAGOPALGO_KIS_APP_KEY:?KIS market-data app key required}
+      SAGOPALGO_KIS_APP_SECRET: ${SAGOPALGO_KIS_APP_SECRET:?KIS market-data app secret required}
+    volumes:
+      - trial-state:/state
+      - ./docs/paper-trading/reports:/reports
+    networks:
+      backend:
+        aliases:
+          - paper-runtime
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8093/runs', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+networks:
+  backend:
+    external: true
+    name: sagopalgo_sagopalgo-network
 
 volumes:
   trial-state:

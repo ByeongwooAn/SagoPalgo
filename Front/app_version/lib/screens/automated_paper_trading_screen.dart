@@ -9,6 +9,7 @@ import '../widgets/app_text.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/status_chip.dart';
 import 'automated_paper_reports_screen.dart';
+import 'automated_paper_runs_screen.dart';
 import 'dashboard_screen.dart';
 
 class AutomatedPaperTradingScreen extends StatefulWidget {
@@ -68,6 +69,22 @@ class _AutomatedPaperTradingScreenState
       appBar: AppBar(
         title: const Text('AI 자동 모의매매'),
         actions: [
+          if (widget.repository is AutomatedPaperRunRepository)
+            TextButton.icon(
+              onPressed: () async {
+                await Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => AutomatedPaperRunsScreen(
+                      repository:
+                          widget.repository as AutomatedPaperRunRepository,
+                    ),
+                  ),
+                );
+                if (mounted) await _refresh();
+              },
+              icon: const Icon(Icons.playlist_add_rounded),
+              label: const Text('종목 관리'),
+            ),
           TextButton.icon(
             onPressed: () => Navigator.of(context).push<void>(
               MaterialPageRoute<void>(
