@@ -5,6 +5,7 @@
 ## 현재 구현 상태
 
 - 앱 실행 시 Google/Naver 로그인 화면 없이 바로 개인용 홈 화면으로 진입합니다.
+- 테마 버튼에서 고른 다크·라이트 모드는 Windows 사용자별로 저장되며 앱을 다시 실행할 때 복원됩니다. 저장된 선택이 없으면 Windows 테마를 따릅니다.
 - 앱 잠금 PIN은 Windows Credential Manager에 저장하며 설정 탭에서 등록·변경·삭제합니다.
 - 기존 `SAGOPALGO_APP_LOCK_PIN` 값은 첫 실행 시 Credential Manager로 자동 이전됩니다.
 - 로컬 프로필은 `개인 사용자 · 개인 모드`로 표시됩니다.
