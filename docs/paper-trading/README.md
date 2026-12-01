@@ -41,6 +41,7 @@ docker compose -f compose.paper-trading.yml run --rm --no-deps -T trial python s
 - `reports/shared-2026-11-30/daily/<거래일>.md`와 `final.md`에 공유 현금, 순자산과 일일·최종 손익을 집계합니다. 같은 거래일의 KRX와 NASDAQ 마감이 모두 기록된 뒤 생성합니다. 종목별 보고서는 공유 계좌의 종목 손익 기여를 보여줍니다.
 - `reports/<실행 ID>/final.md`에 거래일별 요약, 총손익·수익률, 최대 보유 매입원가, 관측 기준 최대 낙폭, 잔여 보유를 기록합니다. 예정 시각은 종료일 장 마감 2분 후입니다. 가격 조회 실패 시 자료 대기로 표시하고 복구 후 갱신합니다.
 - 보고서는 Windows 작업 폴더에 남는 로컬 실행 결과입니다. Docker 볼륨에는 실행별 원장과 KIS 시세 조회용 토큰 캐시가 별도로 저장됩니다.
+- 앱의 **모의 → AI 자동 모의매매 → 보고서**에서 현재 선택한 종목과 공유 계좌의 보고서를 엽니다. 일별 목록에는 저장된 거래일이 최근 날짜부터 표시됩니다. 최종 보고서는 파일 생성까지 대기 상태로 표시되며, 생성 후 열면 표의 거래일에서 해당 일별 보고서로 이동할 수 있습니다. 목록의 새로고침 버튼으로 새 보고서를 확인할 수 있고, 이미 저장된 보고서는 모의매매 작업이 멈춰도 조회할 수 있습니다.
 
 ## Docker 실행과 재개
 
@@ -58,3 +59,5 @@ docker compose -f compose.paper-trading.yml logs --tail 30 trial
 후속 테스트는 `docker/paper-trading/trials/`에 새 실행 ID와 세션 일정을 추가하고 `SAGOPALGO_PAPER_TRIAL_ID`로 선택합니다. 실행 ID는 `YYYY-MM-DD-종목코드`를 기본으로 하고 같은 날의 반복 실행에는 영문 또는 숫자 접미사를 붙입니다. 실행 ID마다 원장과 보고서가 생성됩니다.
 
 두 Compose 프로젝트에 같은 `SAGOPALGO_PAPER_TRIAL_ID`를 사용하면 해당 실행이 앱의 기본값입니다. 앱에서 추가 실행을 선택하려면 Spring 쪽 `SAGOPALGO_PAPER_ADDITIONAL_TRIALS`에 해당 실행 ID를 쉼표로 연결합니다. `SAGOPALGO_PAPER_SMA_START`의 기본값은 2026-11-30입니다. 미국 실행 달력은 현재 2026년 NASDAQ 기준으로 검증합니다.
+
+Spring의 `SAGOPALGO_PAPER_SHARED_REPORT_ID`는 앱에서 열 공유 계좌 보고서 폴더를 지정합니다. 공유 전환 거래일이 달라진 후속 실행은 `shared-YYYY-MM-DD`에 해당하는 값을 설정합니다. 이 값의 Compose 기본값은 `shared-2026-11-30`입니다.

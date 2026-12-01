@@ -34,6 +34,17 @@ abstract interface class UsPaperTradingRepository {
 
 abstract interface class AutomatedPaperTradingRepository {
   Future<AutomatedPaperSnapshot?> fetchAutomatedSnapshot({String? runId});
+
+  Future<AutomatedPaperReportIndex> fetchAutomatedReportIndex({
+    required String? runId,
+    required bool shared,
+  });
+
+  Future<String> fetchAutomatedReport(
+    String reportId, {
+    required String? runId,
+    required bool shared,
+  });
 }
 
 class PaperTradingRepositoryException implements Exception {
