@@ -1,9 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:app_version/main.dart';
 import 'package:app_version/config/api_config.dart';
 import 'package:app_version/repositories/spring_account_observation_repository.dart';
+import 'package:app_version/screens/app_lock_screen.dart';
 import 'package:app_version/services/observation_request_journal.dart';
+import 'package:app_version/services/theme_preference.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:app_version/models/app_alert.dart';
@@ -231,6 +234,47 @@ void main() {
     await tester.tap(find.text('잠금 해제'));
     await tester.pumpAndSettle();
     expect(find.text('개인 사용자 · 개인 모드'), findsOneWidget);
+  });
+
+  testWidgets('explicit dark and light modes survive app restart', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('app-theme-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final file = File.fromUri(directory.uri.resolve('settings/theme-mode'));
+    final dispatcher = tester.binding.platformDispatcher;
+    addTearDown(dispatcher.clearPlatformBrightnessTestValue);
+
+    Future<void> restart() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        SagoPalgoApp(
+          appLockPin: '1234',
+          themePreference: ThemePreference(file),
+        ),
+      );
+    }
+
+    Brightness screenBrightness() =>
+        Theme.of(tester.element(find.byType(AppLockScreen))).brightness;
+
+    dispatcher.platformBrightnessTestValue = Brightness.light;
+    await restart();
+    expect(screenBrightness(), Brightness.light);
+    await tester.tap(find.byIcon(Icons.dark_mode));
+    expect(file.readAsStringSync(), 'dark');
+    await restart();
+    expect(screenBrightness(), Brightness.dark);
+
+    dispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.tap(find.byIcon(Icons.light_mode));
+    expect(file.readAsStringSync(), 'light');
+    await restart();
+    expect(screenBrightness(), Brightness.light);
+
+    file.writeAsStringSync('invalid');
+    await restart();
+    expect(screenBrightness(), Brightness.dark);
   });
 }
 

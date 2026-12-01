@@ -32,6 +32,7 @@ import 'services/app_security_service.dart';
 import 'services/alert_display_journal.dart';
 import 'services/desktop_window_service.dart';
 import 'services/local_notification_service.dart';
+import 'services/theme_preference.dart';
 import 'theme/app_theme.dart';
 
 /// Flutter 애플리케이션의 시작점입니다.
@@ -84,6 +85,7 @@ class SagoPalgoApp extends StatefulWidget {
     this.alertDisplayJournal = const NoopAlertDisplayJournal(),
     this.desktopWindowService = const NoopDesktopWindowService(),
     this.appSecurityService = const AppSecurityService(NoopCredentialStore()),
+    this.themePreference,
     this.session = AuthSession.personal,
     this.appLockPin,
   });
@@ -98,6 +100,7 @@ class SagoPalgoApp extends StatefulWidget {
     return SagoPalgoApp(
       appLockPin: appLockPin,
       appSecurityService: appSecurityService,
+      themePreference: ThemePreference.forWindows(),
       alertRepositoryBuilder: (session) =>
           SpringAlertRepository(accessToken: session.accessToken),
       localNotificationService: WindowsLocalNotificationService(),
@@ -169,6 +172,8 @@ class SagoPalgoApp extends StatefulWidget {
   /// Windows Credential Manager의 앱 잠금 PIN 저장 정책입니다.
   final AppSecurityService appSecurityService;
 
+  final ThemePreference? themePreference;
+
   /// 개인용 프로그램에서 사용할 로컬 프로필 세션입니다.
   final AuthSession session;
 
@@ -180,8 +185,7 @@ class SagoPalgoApp extends StatefulWidget {
 }
 
 class _SagoPalgoAppState extends State<SagoPalgoApp> {
-  /// 시스템 설정을 기본으로 따르되, 사용자가 상단 버튼을 누르면 명시적으로 바뀝니다.
-  ThemeMode _themeMode = ThemeMode.system;
+  late ThemeMode _themeMode;
 
   /// 앱 잠금 PIN이 설정된 경우 홈 화면 진입 전 잠금 해제를 기다립니다.
   late bool _isLocked;
@@ -190,19 +194,19 @@ class _SagoPalgoAppState extends State<SagoPalgoApp> {
   @override
   void initState() {
     super.initState();
+    _themeMode = widget.themePreference?.load() ?? ThemeMode.system;
     _appLockPin = widget.appLockPin;
     _isLocked = _appLockPin != null;
   }
 
-  /// 현재 화면 밝기를 기준으로 반대 테마를 선택합니다.
-  ///
-  /// 다크모드에서는 라이트모드로, 라이트모드에서는 다크모드로 전환해
-  /// A/B 시안을 앱 안에서 바로 비교할 수 있게 합니다.
+  /// 현재 화면 밝기를 기준으로 반대 테마를 선택하고 저장합니다.
   void _toggleTheme(Brightness brightness) {
+    final themeMode = brightness == Brightness.dark
+        ? ThemeMode.light
+        : ThemeMode.dark;
+    widget.themePreference?.save(themeMode);
     setState(() {
-      _themeMode = brightness == Brightness.dark
-          ? ThemeMode.light
-          : ThemeMode.dark;
+      _themeMode = themeMode;
     });
   }
 
