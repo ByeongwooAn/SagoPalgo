@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 from datetime import date, datetime, time
 import fcntl
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -11,12 +12,22 @@ from tempfile import TemporaryDirectory
 
 from market import KST, NEW_YORK, now
 from reports import money
-from strategy import Costs, D, ZERO
+from strategy import Costs, D, ZERO, day_state, finish_order, initial_state
 
 
 DB_NAME = 'shared-account.sqlite3'
 DEPOSIT_SCHEMA = ('CREATE TABLE IF NOT EXISTS deposits '
                   '(request_id TEXT PRIMARY KEY, amount TEXT NOT NULL, deposited_at TEXT NOT NULL)')
+CONTROL_SCHEMA = ('CREATE TABLE IF NOT EXISTS run_controls '
+                  '(run TEXT PRIMARY KEY, enabled INTEGER NOT NULL, revision INTEGER NOT NULL)')
+
+
+class RunChanged(Exception):
+    """The running worker must reload state after a control change."""
+
+
+def fingerprint(raw):
+    return hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
 
 
 def reservation(state):
@@ -93,9 +104,13 @@ class SharedAccount:
             result = conn.execute('SELECT state FROM members WHERE run=?', (run,)).fetchone()
             return json.loads(result[0]) if result is not None else None
 
-    def save(self, run, state, change=None):
+    def save(self, run, state, change=None, revision=None):
         with closing(self.connect()) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
+            if revision is not None:
+                enabled, current = self.control(conn, run)
+                if revision != current or (change is not None and not enabled):
+                    raise RunChanged(run)
             metadata, members = self.read(conn)
             members[run] = (members[run][0], state)
             capital = paid_in(D(metadata['cash']), self.deposits(conn))
@@ -111,6 +126,62 @@ class SharedAccount:
                     if event['kind'] == '체결':
                         event['cash'] = str(cash)
             conn.execute('UPDATE members SET state=? WHERE run=?', (json.dumps(state, ensure_ascii=False), run))
+
+    @staticmethod
+    def control(conn, run):
+        row = conn.execute('SELECT enabled, revision FROM run_controls WHERE run=?', (run,)).fetchone()
+        return (bool(row[0]), row[1]) if row is not None else (True, 0)
+
+    def configure_runtime(self):
+        with closing(self.connect()) as conn, conn:
+            conn.execute(CONTROL_SCHEMA)
+
+    def runs(self):
+        with closing(self.connect()) as conn:
+            return [(run, json.loads(config), bool(enabled), revision) for run, config, enabled, revision in
+                    conn.execute('SELECT m.run, m.config, COALESCE(c.enabled, 1), COALESCE(c.revision, 0) '
+                                 'FROM members m LEFT JOIN run_controls c ON m.run=c.run ORDER BY m.rowid')]
+
+    def register(self, profile, at, limit):
+        run = profile['id']
+        raw = json.dumps(profile, ensure_ascii=False)
+        with closing(self.connect()) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            existing_runs = conn.execute('SELECT run, config FROM members ORDER BY rowid').fetchall()
+            for existing, config in existing_runs:
+                candidate = json.loads(config)
+                if (candidate.get('market', 'KRX'), candidate['symbol']) == (profile['market'], profile['symbol']):
+                    return existing
+            if len(existing_runs) >= limit:
+                raise ValueError('기존 실행을 포함한 시험 등록 한도에 도달했습니다.')
+            state = initial_state(D(profile['cash']), at)
+            state['config_sha256'] = fingerprint(raw.encode('utf-8'))
+            state['orders_enabled_at'] = at.isoformat()
+            conn.execute('INSERT INTO members VALUES (?, ?, ?)', (run, raw, json.dumps(state, ensure_ascii=False)))
+            return run
+
+    def set_enabled(self, run, enabled, at):
+        with closing(self.connect()) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT config, state FROM members WHERE run=?', (run,)).fetchone()
+            if row is None:
+                raise KeyError(run)
+            current, revision = self.control(conn, run)
+            if current == enabled:
+                return
+            config, state = map(json.loads, row)
+            if enabled:
+                state['orders_enabled_at'] = at.isoformat()
+            else:
+                zone = NEW_YORK if config.get('market') == 'NASDAQ' else KST
+                if state['pending'] is not None:
+                    finish_order(state, day_state(state, at.astimezone(zone).date()), at, '앱에서 모의매매 중지')
+                seed = state.get('seed_order')
+                if seed and seed['status'] == 'QUEUED':
+                    seed['status'] = 'CANCELED'
+            conn.execute('UPDATE members SET state=? WHERE run=?', (json.dumps(state, ensure_ascii=False), run))
+            conn.execute('INSERT INTO run_controls VALUES (?, ?, ?) ON CONFLICT(run) DO UPDATE SET '
+                         'enabled=excluded.enabled, revision=excluded.revision', (run, enabled, revision + 1))
 
     def summary(self, run):
         with closing(self.connect()) as conn, conn:
@@ -132,15 +203,16 @@ class SharedAccount:
             costs = Costs(D(config['fee_bps']), D(config['sell_tax_bps']))
             asset += costs.proceeds(quantity * price)
         state = members[run][1]
-        seed = state['seed_order']
         pending = state['pending']
-        filled = pending['filled'] if pending and pending.get('seed') else seed.get('filled', '0')
-        spent = pending['spent'] if pending and pending.get('seed') else seed.get('spent', '0')
+        seed = state.get('seed_order')
+        order = None if seed is None else dict(
+            id=seed['id'], requestedAt=seed['requested_at'], status=seed['status'], budget=seed['budget'],
+            filled=pending['filled'] if pending and pending.get('seed') else seed.get('filled', '0'),
+            spent=pending['spent'] if pending and pending.get('seed') else seed.get('spent', '0'))
         return dict(initialCash=str(initial), paidInCapital=str(capital), depositedCash=str(capital - initial),
                     cash=str(cash), reservedCash=str(reserved),
                     availableCash=str(cash - reserved), netAsset=None if asset is None else str(asset),
-                    seedOrder=dict(id=seed['id'], requestedAt=seed['requested_at'], status=seed['status'],
-                                   budget=seed['budget'], filled=filled, spent=spent))
+                    seedOrder=order)
 
     def publish_reports(self, run, root, write):
         with closing(self.connect()) as conn, conn:
@@ -149,8 +221,11 @@ class SharedAccount:
             deposits = self.deposits(conn)
         if metadata['runs'][0] != run:
             return
+        members = {member: members[member] for member in metadata['runs']}
 
-        start = members[run][1]['shared_from']
+        start = members[run][1].get('shared_from')
+        if start is None:
+            return
         folder = root / f'shared-{start}'
         dates = sorted(set.intersection(*(set(config['sessions']) for config, _ in members.values())))
         dates = [day for day in dates if day >= start]
@@ -208,12 +283,12 @@ class SharedAccount:
         if not path.exists() or path.read_text(encoding='utf-8') != body:
             write(path, body)
 
-    def initialize(self, config_path, storage, clock=now):
+    def initialize(self, config_path, storage, clock=now, *, seed_orders=True):
         with self.path.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return self._initialize(config_path, storage, clock)
+            return self._initialize(config_path, storage, clock, seed_orders)
 
-    def _initialize(self, config_path, storage, clock):
+    def _initialize(self, config_path, storage, clock, seed_orders):
         config = json.loads(config_path.read_text(encoding='utf-8'))
         capital, budget = D(config['cash']), D(config['order_amount'])
         ids = config['runs']
@@ -229,14 +304,21 @@ class SharedAccount:
         requested = clock()
         members = {}
         for run in ids:
-            profile = json.loads(config_path.with_name(run + '.json').read_text(encoding='utf-8'))
-            state = json.loads((storage / run / 'ledger.json').read_text(encoding='utf-8'))
+            raw = config_path.with_name(run + '.json').read_bytes()
+            profile = json.loads(raw)
+            ledger = storage / run / 'ledger.json'
+            if seed_orders or ledger.is_file():
+                state = json.loads(ledger.read_text(encoding='utf-8'))
+            else:
+                state = initial_state(D(profile['cash']), requested)
+                state['config_sha256'] = fingerprint(raw)
             if profile['id'] != run or state['pending'] is not None:
                 raise ValueError('기존 원장의 미체결 주문과 종목을 확인해야 합니다.')
             state['shared_from'] = requested.date().isoformat()
-            state['seed_order'] = dict(id=state['next_id'], requested_at=requested.isoformat(),
-                                       status='QUEUED', budget=str(budget), filled='0', spent='0')
-            state['next_id'] += 1
+            if seed_orders:
+                state['seed_order'] = dict(id=state['next_id'], requested_at=requested.isoformat(),
+                                           status='QUEUED', budget=str(budget), filled='0', spent='0')
+                state['next_id'] += 1
             members[run] = (profile, state)
         cash, reserved = cash_totals(capital, members)
         if reserved > cash:

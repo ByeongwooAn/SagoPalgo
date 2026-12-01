@@ -244,14 +244,17 @@ class AutomatedPaperSharedAccount {
     : availableCash = _readDouble(json['availableCash']),
       reservedCash = _readDouble(json['reservedCash']),
       paidInCapital = _optionalDouble(json['paidInCapital']),
-      seedOrder = AutomatedPaperSeedOrder.fromJson(
-        json['seedOrder'] as Map<String, dynamic>,
-      );
+      seedOrder = switch (json['seedOrder']) {
+        final Map<String, dynamic> seed => AutomatedPaperSeedOrder.fromJson(
+          seed,
+        ),
+        _ => null,
+      };
 
   final double availableCash;
   final double reservedCash;
   final double? paidInCapital;
-  final AutomatedPaperSeedOrder seedOrder;
+  final AutomatedPaperSeedOrder? seedOrder;
 }
 
 class AutomatedPaperSeedOrder {
@@ -269,6 +272,17 @@ class AutomatedPaperSeedOrder {
   final double budget;
   final double spent;
   final double filled;
+}
+
+class AutomatedPaperRegistration {
+  AutomatedPaperRegistration.fromJson(Map<String, dynamic> json)
+    : run = AutomatedPaperRun.fromJson(json),
+      enabled = json['enabled'] == true,
+      expired = json['expired'] == true;
+
+  final AutomatedPaperRun run;
+  final bool enabled;
+  final bool expired;
 }
 
 class AutomatedPaperRun {

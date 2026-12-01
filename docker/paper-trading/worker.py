@@ -3,7 +3,6 @@
 import argparse
 from datetime import date, datetime, time, timedelta
 import fcntl
-import hashlib
 import json
 import logging
 import os
@@ -13,7 +12,7 @@ from time import sleep
 
 from market import DataError, KST, NEW_YORK, KisMarket, KisNasdaqMarket, now
 from reports import dashboard, publish
-from shared_account import SharedAccount
+from shared_account import SharedAccount, fingerprint
 from strategy import (Costs, D, PREVIOUS_CLOSE_RULE, SMA_RULE, apply_tick, day_state,
                       finish_order, initial_state, mark_risk)
 
@@ -41,14 +40,16 @@ def atomic_write(path, string, durable=False):
 
 
 class Trial:
-    def __init__(self, config_path, storage, reports, market_factory=None, clock=now, sma_start=None):
-        raw = config_path.read_bytes()
+    def __init__(self, config_path, storage, reports, market_factory=None, clock=now, sma_start=None,
+                 revision=None):
+        raw = config_path if isinstance(config_path, bytes) else config_path.read_bytes()
         self.config = json.loads(raw)
         cfg = self.config
         trial_id = cfg['id']
         if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', trial_id):
             raise ValueError('잘못된 모의실험 식별자입니다.')
-        self.fingerprint = hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
+        self.fingerprint = fingerprint(raw)
+        self.revision = revision
         self.start_cash = D(cfg['cash'])
         self.order_amount = D(cfg['order_amount'])
         self.costs = Costs(D(cfg['fee_bps']), D(cfg['sell_tax_bps']))
@@ -74,6 +75,17 @@ class Trial:
         self.report_path = reports / trial_id
         self.state_path = self.folder / 'ledger.json'
         self.lock = (self.folder / 'worker.lock').open('a')
+        try:
+            self.restore(storage, cfg, trial_id, market_factory)
+        except Exception:
+            self.lock.close()
+            raise
+        self.last_close_attempt = {}
+        self.last_basis_check = None
+        self.last_issue = None
+        self.last_status = None
+
+    def restore(self, storage, cfg, trial_id, market_factory):
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         account = SharedAccount(storage)
         shared_state = account.load(trial_id)
@@ -95,14 +107,10 @@ class Trial:
             self.market = KisNasdaqMarket(cfg['symbol'], token_path, cfg['krw_per_usd'])
         else:
             self.market = KisMarket(cfg['symbol'], token_path)
-        self.last_close_attempt = {}
-        self.last_basis_check = None
-        self.last_issue = None
-        self.last_status = None
 
     def save(self, change=None):
         if self.account is not None:
-            self.account.save(self.config['id'], self.state, change)
+            self.account.save(self.config['id'], self.state, change, self.revision)
         elif change is not None:
             change(None)
         atomic_write(self.state_path, json.dumps(self.state, ensure_ascii=False, indent=2) + '\n', durable=True)
@@ -191,7 +199,7 @@ class Trial:
         self.save()
         LOG.info('%s 종가 %s원 → %s원 정정, 기준가 보류 해제', prior, hold['prior'], base)
 
-    def monitor(self, day, opening, closing):
+    def monitor(self, day, opening, closing, allow_orders=True):
         daily = day_state(self.state, day)
         try:
             if not self.verify_session(day, daily):
@@ -230,7 +238,12 @@ class Trial:
         daily['last_price'] = str(tick.price)
         daily['observations'] += 1
         before = len(daily['events'])
-        self.save(lambda available: self.trade(daily, tick, available))
+        threshold = self.state.get('orders_enabled_at')
+        if allow_orders and (threshold is None or tick.at >= datetime.fromisoformat(threshold)):
+            self.save(lambda available: self.trade(daily, tick, available))
+        else:
+            mark_risk(self.state, tick.price, self.costs)
+            self.save()
         for event in daily['events'][before:]:
             LOG.info('%s 주문 %s %s %s', day, event['id'], event['side'], event['kind'])
 
@@ -269,7 +282,7 @@ class Trial:
             self.add_issue(daily, str(exc))
         self.save()
 
-    def step(self):
+    def step(self, allow_orders=True):
         at = self.clock().astimezone(self.zone)
         for day, (opening, closing) in sorted(self.sessions.items()):
             if at >= closing + timedelta(minutes=2):
@@ -286,13 +299,15 @@ class Trial:
         elif at.date() in self.sessions:
             opening, closing = self.sessions[at.date()]
             if opening <= at < closing:
-                self.monitor(at.date(), opening, closing)
+                self.monitor(at.date(), opening, closing, allow_orders)
                 if self.state['hold']:
                     status = '기준가 확인 필요'
                 else:
                     status = '시세 확인 대기' if self.last_issue else '정규장 관측'
             elif closing <= at < closing + timedelta(minutes=2):
                 status = '장 마감 자료 대기'
+        if not allow_orders and status != '종료':
+            status = '중지'
         day = self.state['days'].get(str(at.date()), {})
         current = dict(status=status, asof=at.astimezone(KST).isoformat(), last_market_at=day.get('last'),
                        observed=day.get('observations', 0), last_issue=self.last_issue,

@@ -32,6 +32,14 @@ abstract interface class UsPaperTradingRepository {
   Future<PaperTradingSnapshot> tradeUs(UsPaperOrder order);
 }
 
+abstract interface class AutomatedPaperRunRepository {
+  Future<List<AutomatedPaperRegistration>> fetchAutomatedRuns();
+
+  Future<void> addAutomatedRun(String market, String stockCode);
+
+  Future<void> setAutomatedRunEnabled(String runId, bool enabled);
+}
+
 abstract interface class AutomatedPaperTradingRepository {
   Future<AutomatedPaperSnapshot?> fetchAutomatedSnapshot({String? runId});
 

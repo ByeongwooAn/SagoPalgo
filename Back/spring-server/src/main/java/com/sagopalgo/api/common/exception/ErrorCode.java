@@ -18,6 +18,8 @@ public enum ErrorCode {
     OBSERVATION_COLLECTION_STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "OBSERVATION_COLLECTION_STORAGE_UNAVAILABLE",
         "계좌 관찰 수집 상태 저장소를 사용할 수 없습니다. DB 마이그레이션 024와 연결 상태를 확인하세요. 실행 기록을 임의 해제하지 않습니다."),
     PAPER_CAPITAL_REQUIRED(HttpStatus.CONFLICT, "PAPER_CAPITAL_REQUIRED", "모의매매를 시작하려면 투자 가능 자본금을 먼저 설정하세요."),
+    PAPER_RUNTIME_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "PAPER_RUNTIME_UNAVAILABLE",
+        "자동 모의매매 실행 서비스를 사용할 수 없습니다."),
     ORDER_STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "ORDER_STORAGE_UNAVAILABLE",
         "주문 저장소를 사용할 수 없습니다. DB 마이그레이션 016·017·019·022와 연결 상태를 확인하세요."),
     DIAGNOSTIC_STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "DIAGNOSTIC_STORAGE_UNAVAILABLE",

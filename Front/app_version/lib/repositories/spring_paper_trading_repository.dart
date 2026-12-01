@@ -13,6 +13,7 @@ class SpringPaperTradingRepository
         PaperTradingRepository,
         OrderSimulationRepository,
         UsPaperTradingRepository,
+        AutomatedPaperRunRepository,
         AutomatedPaperTradingRepository {
   SpringPaperTradingRepository({
     required this.accessToken,
@@ -24,6 +25,43 @@ class SpringPaperTradingRepository
   final String accessToken;
   final ApiConfig config;
   final http.Client client;
+
+  @override
+  Future<List<AutomatedPaperRegistration>> fetchAutomatedRuns() async {
+    final rows = await _automatedRunRequest('GET', const []);
+    return (rows as List)
+        .cast<Map<String, dynamic>>()
+        .map(AutomatedPaperRegistration.fromJson)
+        .toList();
+  }
+
+  @override
+  Future<void> addAutomatedRun(String market, String stockCode) async {
+    await _automatedRunRequest('PUT', [market, stockCode]);
+  }
+
+  @override
+  Future<void> setAutomatedRunEnabled(String runId, bool enabled) async {
+    await _automatedRunRequest('PUT', [runId, 'state'], {'enabled': enabled});
+  }
+
+  Future<Object?> _automatedRunRequest(
+    String method,
+    List<String> path, [
+    Map<String, bool>? body,
+  ]) async {
+    final base = Uri.parse('${config.paperTradingBaseUrl}/automated/runs');
+    final request = http.Request(
+      method,
+      base.replace(pathSegments: [...base.pathSegments, ...path]),
+    )..headers.addAll(_headers(contentType: body != null));
+    if (body != null) request.body = jsonEncode(body);
+    final response = await client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 10));
+    return _responseData(response);
+  }
 
   @override
   Future<AutomatedPaperSnapshot?> fetchAutomatedSnapshot({

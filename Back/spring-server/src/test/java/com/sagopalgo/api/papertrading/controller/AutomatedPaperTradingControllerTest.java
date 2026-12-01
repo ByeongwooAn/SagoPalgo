@@ -74,6 +74,20 @@ class AutomatedPaperTradingControllerTest {
     }
 
     @Test
+    void servesRuntimePublishedDashboardsAndReportsAlongsideLegacyRuns() throws Exception {
+        String dynamic = "auto-nasdaq-msft";
+        writeSnapshot(RUN, "2026-11-27T18:00:00+09:00", "KRX");
+        writeSnapshot(dynamic, "2026-11-27T18:00:00+09:00", "NASDAQ");
+        Files.writeString(directory.resolve(dynamic).resolve("final.md"), "# 등록 실행 보고서");
+        var controller = controller(true, RUN);
+
+        assertThat(controller.getDashboard(dynamic).getBody().data().runs())
+            .extracting(AutomatedPaperTradingController.RunOption::runId).containsExactly(RUN, dynamic);
+        assertThat(controller.getReport("final", dynamic, false).getBody().data().markdown())
+            .isEqualTo("# 등록 실행 보고서");
+    }
+
+    @Test
     void listsPublishedDatesAndReadsDailyAndFinalReportsWithoutADashboard() throws Exception {
         Path daily = Files.createDirectories(directory.resolve(RUN).resolve("daily"));
         Files.writeString(daily.resolve("2026-11-27.md"), "# SK하이닉스 일별\n");
