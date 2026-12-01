@@ -128,6 +128,56 @@ class Strategy(unittest.TestCase):
         self.assertIsNone(self.state['pending'])
         self.assertEqual(len(self.fills()), 1)
 
+    def test_whole_orders_stay_whole_and_keep_their_size_across_partial_fills(self):
+        self.day['prior'] = '100000'
+        self.state['orderSizing'] = dict(buy=dict(mode='SHARES', value='3'),
+                                         sell=dict(mode='SHARES', value='2'))
+        self.tick('90000')
+        self.tick('90000', '.9')
+        self.assertFalse(self.fills())
+        self.tick('90000', '1.9')
+        self.state['orderSizing']['buy'] = dict(mode='KRW', value='1')
+        self.tick('90000')
+        self.assertEqual([D(fill['quantity']) for fill in self.fills()], [D(1), D(2)])
+        self.assertEqual(D(self.state['quantity']), D(3))
+
+        self.tick('100000')
+        self.tick('100000', '1.8')
+        self.state['orderSizing']['sell'] = dict(mode='SHARES', value='3')
+        self.tick('100000')
+        self.assertEqual([D(fill['quantity']) for fill in self.fills()[2:]], [D(1), D(1)])
+        self.assertEqual(D(self.state['quantity']), D(1))
+        self.assertIsNone(self.state['pending'])
+        self.assertIsNone(self.state['liquidation'])
+
+    def test_whole_buy_requires_enough_available_cash_for_the_requested_shares(self):
+        self.state['orderSizing'] = dict(buy=dict(mode='SHARES', value='2'), sell=None)
+        tick = Tick(self.clock, D(90000), D(100))
+        apply_tick(self.state, self.day, tick, COSTS, AMOUNT, buying_power=D(180089))
+        self.assertIsNone(self.state['pending'])
+        apply_tick(self.state, self.day, tick, COSTS, AMOUNT, buying_power=D(180090))
+        self.assertEqual(D(self.state['pending']['remaining']), 2)
+        self.assertEqual(D(self.state['pending']['budget']), 180090)
+
+    def test_fractional_buy_budget_and_sell_gross_limit_apply_across_prices(self):
+        self.state['orderSizing'] = dict(buy=dict(mode='KRW', value='250000'),
+                                         sell=dict(mode='KRW', value='55000'))
+        self.tick('100000')
+        self.tick('100000', '1')
+        self.tick('100000')
+        buys = self.fills()
+        self.assertEqual(sum(D(fill['quantity']) for fill in buys), D('2.4987'))
+        self.assertLessEqual(sum(D(fill['gross']) + D(fill['fee']) for fill in buys), D(250000))
+
+        self.tick('110000')
+        self.tick('110000', '.1')
+        self.tick('120000')
+        sells = self.fills()[2:]
+        self.assertEqual([D(fill['quantity']) for fill in sells], [D('.1'), D('.3666')])
+        self.assertEqual(sum(D(fill['gross']) for fill in sells), D('54992'))
+        self.assertEqual(D(self.state['quantity']), D('2.0321'))
+        self.assertIsNone(self.state['pending'])
+
 
 class FakeMarket:
     def __init__(self, clock):

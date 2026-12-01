@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:app_version/config/api_config.dart';
+import 'package:app_version/models/paper_trading.dart';
 import 'package:app_version/repositories/paper_trading_repository.dart';
 import 'package:app_version/repositories/spring_paper_trading_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,34 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test(
+    'saves both automated sizing settings with the run-specific PUT',
+    () async {
+      final repository = SpringPaperTradingRepository(
+        accessToken: '',
+        config: ApiConfig(baseUrl: 'http://localhost:8080'),
+        client: MockClient((request) async {
+          expect(request.method, 'PUT');
+          expect(
+            request.url.path,
+            '/api/v1/paper-trading/automated/runs/auto-krx-035420/order-sizing',
+          );
+          expect(jsonDecode(request.body), {
+            'buy': {'mode': 'SHARES', 'value': '3'},
+            'sell': null,
+          });
+          return http.Response('{"success":true,"data":{}}', 200);
+        }),
+      );
+      await repository.setAutomatedRunOrderSizing(
+        'auto-krx-035420',
+        const AutomatedPaperOrderSizing(
+          buy: AutomatedPaperOrderSize(AutomatedPaperOrderMode.shares, 3),
+        ),
+      );
+    },
+  );
+
   test('USD account and fractional orders use the isolated routes', () async {
     final calls = <String>[];
     const order = (

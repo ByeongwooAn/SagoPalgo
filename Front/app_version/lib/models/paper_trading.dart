@@ -278,11 +278,65 @@ class AutomatedPaperRegistration {
   AutomatedPaperRegistration.fromJson(Map<String, dynamic> json)
     : run = AutomatedPaperRun.fromJson(json),
       enabled = json['enabled'] == true,
-      expired = json['expired'] == true;
+      expired = json['expired'] == true,
+      orderSizing = AutomatedPaperOrderSizing.fromJson(
+        json['orderSizing'] as Map<String, dynamic>?,
+      ),
+      referencePriceKrw = json['referencePriceKrw'] as String?;
 
   final AutomatedPaperRun run;
   final bool enabled;
   final bool expired;
+  final AutomatedPaperOrderSizing orderSizing;
+  final String? referencePriceKrw;
+}
+
+enum AutomatedPaperOrderMode { strategyDefault, shares, krw }
+
+class AutomatedPaperOrderSize {
+  const AutomatedPaperOrderSize(this.mode, this.value);
+
+  factory AutomatedPaperOrderSize.fromJson(Map<String, dynamic> json) =>
+      AutomatedPaperOrderSize(switch (json['mode']) {
+        'SHARES' => AutomatedPaperOrderMode.shares,
+        'KRW' => AutomatedPaperOrderMode.krw,
+        _ => throw const FormatException('Unknown automated order mode'),
+      }, int.parse(json['value'] as String));
+
+  final AutomatedPaperOrderMode mode;
+  final int value;
+
+  Map<String, String> toJson() => {
+    'mode': switch (mode) {
+      AutomatedPaperOrderMode.shares => 'SHARES',
+      AutomatedPaperOrderMode.krw => 'KRW',
+      AutomatedPaperOrderMode.strategyDefault => throw StateError(
+        'Default sizing is represented by null',
+      ),
+    },
+    'value': value.toString(),
+  };
+}
+
+class AutomatedPaperOrderSizing {
+  const AutomatedPaperOrderSizing({this.buy, this.sell});
+
+  factory AutomatedPaperOrderSizing.fromJson(Map<String, dynamic>? json) {
+    final buy = json?['buy'] as Map<String, dynamic>?;
+    final sell = json?['sell'] as Map<String, dynamic>?;
+    return AutomatedPaperOrderSizing(
+      buy: buy == null ? null : AutomatedPaperOrderSize.fromJson(buy),
+      sell: sell == null ? null : AutomatedPaperOrderSize.fromJson(sell),
+    );
+  }
+
+  final AutomatedPaperOrderSize? buy;
+  final AutomatedPaperOrderSize? sell;
+
+  Map<String, Object?> toJson() => {
+    'buy': buy?.toJson(),
+    'sell': sell?.toJson(),
+  };
 }
 
 class AutomatedPaperRun {

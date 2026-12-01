@@ -118,6 +118,26 @@ class _AutomatedPaperRunsScreenState extends State<AutomatedPaperRunsScreen> {
     }
   }
 
+  Future<void> _editOrderSizing(AutomatedPaperRegistration row) async {
+    final sizing = await showDialog<AutomatedPaperOrderSizing>(
+      context: context,
+      builder: (_) => _OrderSizingDialog(row: row),
+    );
+    if (sizing != null && mounted) {
+      await _change(
+        () =>
+            widget.repository.setAutomatedRunOrderSizing(row.run.runId, sizing),
+      );
+    }
+  }
+
+  String _sizeLabel(AutomatedPaperOrderSize? size) {
+    if (size == null) return '기본값';
+    return size.mode == AutomatedPaperOrderMode.shares
+        ? '${size.value}주'
+        : '${size.value}원';
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -160,7 +180,10 @@ class _AutomatedPaperRunsScreenState extends State<AutomatedPaperRunsScreen> {
                           ? row.run.stockCode
                           : '${row.run.stockName} (${row.run.stockCode})',
                     ),
-                    subtitle: Text(row.run.market),
+                    subtitle: Text(
+                      '${row.run.market} · 매수 ${_sizeLabel(row.orderSizing.buy)}'
+                      ' · 매도 ${_sizeLabel(row.orderSizing.sell)}',
+                    ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -170,6 +193,12 @@ class _AutomatedPaperRunsScreenState extends State<AutomatedPaperRunsScreen> {
                               : row.enabled
                               ? '활성'
                               : '중지',
+                        ),
+                        TextButton(
+                          onPressed: _saving
+                              ? null
+                              : () => _editOrderSizing(row),
+                          child: const Text('거래 설정'),
                         ),
                         if (!row.expired)
                           TextButton(
@@ -193,5 +222,159 @@ class _AutomatedPaperRunsScreenState extends State<AutomatedPaperRunsScreen> {
         );
       },
     ),
+  );
+}
+
+typedef _OrderSizeDraft = ({AutomatedPaperOrderMode mode, String input});
+
+class _OrderSizingDialog extends StatefulWidget {
+  const _OrderSizingDialog({required this.row});
+
+  final AutomatedPaperRegistration row;
+
+  @override
+  State<_OrderSizingDialog> createState() => _OrderSizingDialogState();
+}
+
+class _OrderSizingDialogState extends State<_OrderSizingDialog> {
+  late _OrderSizeDraft _buy = _draft(widget.row.orderSizing.buy);
+  late _OrderSizeDraft _sell = _draft(widget.row.orderSizing.sell);
+
+  static _OrderSizeDraft _draft(AutomatedPaperOrderSize? size) => (
+    mode: size?.mode ?? AutomatedPaperOrderMode.strategyDefault,
+    input: size?.value.toString() ?? '',
+  );
+
+  int? _value(_OrderSizeDraft draft) {
+    final input = draft.input.trim();
+    if (!RegExp(r'^[0-9]{1,12}$').hasMatch(input)) return null;
+    final value = int.parse(input);
+    return value > 0 ? value : null;
+  }
+
+  bool _valid(_OrderSizeDraft draft) =>
+      draft.mode == AutomatedPaperOrderMode.strategyDefault ||
+      _value(draft) != null;
+
+  AutomatedPaperOrderSize? _size(_OrderSizeDraft draft) =>
+      draft.mode == AutomatedPaperOrderMode.strategyDefault
+      ? null
+      : AutomatedPaperOrderSize(draft.mode, _value(draft)!);
+
+  String _estimate(int? amount) {
+    final price = widget.row.referencePriceKrw;
+    if (price == null) return '최근 시세 없음';
+    if (amount == null) return '원화 입력 시 표시';
+    final parts = price.split('.');
+    final priceUnits = BigInt.tryParse(parts.join());
+    if (priceUnits == null || priceUnits <= BigInt.zero) return '최근 시세 없음';
+    final scale = parts.length == 2 ? parts[1].length : 0;
+    final shareUnits =
+        BigInt.from(amount) * BigInt.from(10).pow(scale + 4) ~/ priceUnits;
+    final unitsPerShare = BigInt.from(10000);
+    if (shareUnits == BigInt.zero) return '0.0001주 미만';
+    final fraction = (shareUnits % unitsPerShare).toString().padLeft(4, '0');
+    return '약 ${shareUnits ~/ unitsPerShare}.$fraction주';
+  }
+
+  Widget _editor(
+    String side,
+    _OrderSizeDraft draft,
+    ValueChanged<_OrderSizeDraft> onChanged,
+  ) {
+    final fractional = draft.mode == AutomatedPaperOrderMode.krw;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DropdownButtonFormField<AutomatedPaperOrderMode>(
+          initialValue: draft.mode,
+          decoration: InputDecoration(labelText: '$side 거래 방식'),
+          items: const [
+            DropdownMenuItem(
+              value: AutomatedPaperOrderMode.strategyDefault,
+              child: Text('전략 기본값'),
+            ),
+            DropdownMenuItem(
+              value: AutomatedPaperOrderMode.shares,
+              child: Text('주당 거래'),
+            ),
+            DropdownMenuItem(
+              value: AutomatedPaperOrderMode.krw,
+              child: Text('소수점 거래'),
+            ),
+          ],
+          onChanged: (mode) {
+            if (mode != null && mode != draft.mode) {
+              onChanged((mode: mode, input: ''));
+            }
+          },
+        ),
+        if (draft.mode != AutomatedPaperOrderMode.strategyDefault) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextFormField(
+                  key: ValueKey('$side-${draft.mode.name}'),
+                  initialValue: draft.input,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: fractional ? '1회 $side 금액' : '1회 $side 수량',
+                    suffixText: fractional ? '원' : '주',
+                    errorText: draft.input.isNotEmpty && !_valid(draft)
+                        ? '1 이상 12자리 이하의 정수'
+                        : null,
+                  ),
+                  onChanged: (value) =>
+                      onChanged((mode: draft.mode, input: value)),
+                ),
+              ),
+              if (fractional) ...[
+                const SizedBox(width: 12),
+                Flexible(child: Text(_estimate(_value(draft)))),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('${widget.row.run.stockName} 거래 설정'),
+    scrollable: true,
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _editor('매수', _buy, (draft) => setState(() => _buy = draft)),
+          const SizedBox(height: 16),
+          _editor('매도', _sell, (draft) => setState(() => _sell = draft)),
+          if (_buy.mode == AutomatedPaperOrderMode.krw ||
+              _sell.mode == AutomatedPaperOrderMode.krw) ...[
+            const SizedBox(height: 12),
+            const TextBody('예상 수량은 최근 모의매매 시세 기준이며 수수료와 세금은 제외합니다.'),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('취소'),
+      ),
+      FilledButton(
+        onPressed: _valid(_buy) && _valid(_sell)
+            ? () => Navigator.pop(
+                context,
+                AutomatedPaperOrderSizing(buy: _size(_buy), sell: _size(_sell)),
+              )
+            : null,
+        child: const Text('저장'),
+      ),
+    ],
   );
 }
