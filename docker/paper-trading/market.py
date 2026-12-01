@@ -167,7 +167,7 @@ class KisMarket:
             raise DataError('KIS 개장 날짜 미확인')
         return result
 
-    def bars(self, start, end):
+    def daily_rows(self, start, end):
         payload = self.domestic('inquire-daily-itemchartprice', 'FHKST03010100',
             FID_INPUT_DATE_1=start.strftime('%Y%m%d'), FID_INPUT_DATE_2=end.strftime('%Y%m%d'),
             FID_PERIOD_DIV_CODE='D', FID_ORG_ADJ_PRC='1')
@@ -182,10 +182,51 @@ class KisMarket:
                 if start <= day <= end:
                     if day in rows:
                         raise ValueError('duplicate daily row')
-                    rows[day] = positive(row['stck_clpr'])
+                    rows[day] = row
         except (KeyError, TypeError, ValueError, InvalidOperation):
             raise DataError('KIS KRX 종가 응답 형식 오류') from None
         return rows
+
+    def bars(self, start, end):
+        try:
+            return {day: positive(row['stck_clpr']) for day, row in self.daily_rows(start, end).items()}
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise DataError('KIS KRX 종가 응답 형식 오류') from None
+
+    def corroborate_prior_close(self, prior_close, hold_day, base):
+        """Return the KRX closing bar time when the three prices agree."""
+        prior_day = prior_close.date()
+        rows = self.daily_rows(prior_day, hold_day)
+        try:
+            previous, current = rows[prior_day], rows[hold_day]
+            if positive(previous['stck_clpr']) != base:
+                return None
+            if (current['flng_cls_code'] != '00' or current['mod_yn'] != 'N'
+                or Decimal(current['prtt_rate']) != 0 or str(current.get('revl_issu_reas') or '').strip()):
+                return None
+            if positive(current['stck_clpr']) - Decimal(current['prdy_vrss']) != base:
+                return None
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise DataError('KIS KRX 기준가 재검증 일봉 미확인') from None
+
+        # Query the scheduled close and delayed closing bars before the after-hours session.
+        until = prior_close + timedelta(minutes=5)
+        payload = self.domestic('inquire-time-dailychartprice', 'FHKST03010230',
+                                FID_INPUT_HOUR_1=until.strftime('%H%M%S'),
+                                FID_INPUT_DATE_1=prior_day.strftime('%Y%m%d'),
+                                FID_PW_DATA_INCU_YN='N', FID_FAKE_TICK_INCU_YN='N')
+        try:
+            bars = []
+            for row in payload['output2']:
+                if row['stck_bsop_date'] != prior_day.strftime('%Y%m%d'):
+                    continue
+                stamp = datetime.strptime(row['stck_cntg_hour'], '%H%M%S').time()
+                at = datetime.combine(prior_day, stamp, prior_close.tzinfo)
+                if prior_close <= at <= until and Decimal(row['cntg_vol']) > 0:
+                    bars.append((at, positive(row['stck_prpr'])))
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise DataError('KIS KRX 기준가 재검증 마감 분봉 미확인') from None
+        return bars[0][0] if len(bars) == 1 and bars[0][1] == base else None
 
     def previous_close(self, day):
         return self.recent_closes(day, 1)[0]
