@@ -57,6 +57,7 @@ class Trial:
         self.order_amount = D(cfg['order_amount'])
         self.costs = Costs(D(cfg['fee_bps']), D(cfg['sell_tax_bps']))
         self.market_name = cfg.get('market', 'KRX')
+        self.wait_until_next_session = cfg.get('wait_until_next_session', False)
         if self.market_name not in {'KRX', 'NASDAQ'}:
             raise ValueError('지원하지 않는 모의매매 시장입니다.')
         self.zone = NEW_YORK if self.market_name == 'NASDAQ' else KST
@@ -348,7 +349,8 @@ class Trial:
 
     def trade(self, daily, tick, available):
         mark_risk(self.state, tick.price, self.costs)
-        apply_tick(self.state, daily, tick, self.costs, self.order_amount, available)
+        session = tick.at.astimezone(self.zone).date().isoformat() if self.wait_until_next_session else None
+        apply_tick(self.state, daily, tick, self.costs, self.order_amount, available, reentry_session=session)
         mark_risk(self.state, tick.price, self.costs)
 
     def capture_close(self, day, opening, closing, at):
@@ -381,8 +383,8 @@ class Trial:
             self.add_issue(daily, str(exc))
         self.save()
 
-    def step(self, allow_orders=True):
-        at = self.clock().astimezone(self.zone)
+    def step(self, allow_orders=True, *, publish_shared=True, at=None):
+        at = (at or self.clock()).astimezone(self.zone)
         for day, (opening, closing) in sorted(self.sessions.items()):
             if at >= closing + timedelta(minutes=2):
                 self.capture_close(day, opening, closing, at)
@@ -425,7 +427,7 @@ class Trial:
         atomic_write(self.report_path / 'dashboard.json', json.dumps(snapshot, ensure_ascii=False) + '\n')
         self.last_status = status
         publish(self.report_path, self.state, self.config, self.costs, at >= self.finish_at, atomic_write)
-        if self.account is not None:
+        if publish_shared and self.account is not None:
             self.account.publish_reports(self.config['id'], self.report_path.parent, atomic_write)
         return status
 

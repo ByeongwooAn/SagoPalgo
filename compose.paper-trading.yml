@@ -6,11 +6,11 @@ services:
     build: ./docker/paper-trading
     restart: unless-stopped
     command: ["python", "runtime.py", "--sma-start", "${SAGOPALGO_PAPER_SMA_START:-2026-11-30}"]
-    environment:
+    environment: &paper-environment
       SAGOPALGO_KIS_BASE_URL: ${SAGOPALGO_KIS_BASE_URL:?KIS market-data URL required}
       SAGOPALGO_KIS_APP_KEY: ${SAGOPALGO_KIS_APP_KEY:?KIS market-data app key required}
       SAGOPALGO_KIS_APP_SECRET: ${SAGOPALGO_KIS_APP_SECRET:?KIS market-data app secret required}
-    volumes:
+    volumes: &paper-volumes
       - trial-state:/state
       - ./docs/paper-trading/reports:/reports
     networks:
@@ -19,6 +19,20 @@ services:
           - paper-runtime
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8093/runs', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  comparison:
+    profiles: ["weekly-trial"]
+    image: sagopalgo-paper-trading-trial
+    build: ./docker/paper-trading
+    restart: unless-stopped
+    command: ["python", "comparison.py", "--plan", "trials/reentry-2026-12-07.json"]
+    environment: *paper-environment
+    volumes: *paper-volumes
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; from time import time; assert time() - Path('/reports/reentry-2026-12-07/status.json').stat().st_mtime < 150"]
       interval: 15s
       timeout: 5s
       retries: 3
