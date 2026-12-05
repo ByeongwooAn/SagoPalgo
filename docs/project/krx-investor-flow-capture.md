@@ -73,3 +73,21 @@ Windows에서 `AI/ai-server`를 작업 디렉터리로 사용합니다. CLI는 K
 ```
 
 처음 유효한 공통 5거래일이 모이면 종목별 계수를 학습합니다. 평균 로그 손실에 `0.01 × 가중치² / 2`를 더하는 L2 규제를 두 종목에 동일하게 적용합니다. 표본이 그보다 적으면 적격 날짜와 입력 검증 결과를 기록합니다. 첫 학습 결과는 `TRAINED 5/5`였으며, 마지막 학습 정답일은 12월 4일입니다. [학습 결과와 재현 명령](krx-flow-first-training-20261205.md)
+
+## 첫 평가 구간의 예측 저장과 정답 대조
+
+평일 20:30 KST에 두 종목의 기존 수급 수집 원문과 KIS 확정 일봉을 확인합니다. KRX 개장일에 두 종목의 20:15 KST 이전 수급과 신호일까지의 원주가 특징이 모두 검증되면 가격 모델과 수급 포함 모델의 상승 확률·진입 여부를 당일 기록합니다. 첫 학습 산출물 해시, 가격 모델, 매매 임곗값과 수급 계수를 고정합니다.
+
+다음 KRX 개장일의 정답은 해당 장이 마감된 뒤 기간별·일자별 KIS 원주가 일봉을 대조해 연결합니다. 같은 신호일의 익일 수급 원문을 확인해, 정정된 필드가 있거나 정해진 시간 안에 익일 대조 원문을 확보하지 못한 날은 제외합니다. 휴장·누락이 발생하면 다음 적격 신호일을 받습니다. 정답 시세 검증이 지연된 날짜는 재확인 대상으로 남기고, 앞선 날짜의 유효 여부를 결정한 뒤 첫 5일을 확정합니다.
+
+`AI/ai-server`에서 다음 명령을 실행합니다. `--training-sha256`은 고정한 첫 학습 결과의 해시이고, `--calendar`는 같은 학습의 입력 달력입니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m app.replay.krx_flow_forward_evaluation `
+  --training research-artifacts/krx-flow-first-training/2026-12-05-first-training.json `
+  --training-sha256 a96e4cd6434fbb9735962460678f891453d173c8676c810869e7b5b74fd9d28e `
+  --calendar research-artifacts/krx-flow-first-training/2026-12-05-prices-kbji3g_u/sessions.json `
+  --output research-artifacts/krx-flow-forward-evaluation-v1
+```
+
+결과 폴더에 날짜별 `*.prediction.json`과 `*.outcome.json`, 가격 원문과 조회 영수증, 당일 상태·미확정·제외 신호일이 담긴 `status.json`을 보관합니다. 첫 공통 5거래일이 확정되면 `evaluation.json`에 두 종목의 두 모델별 로그 손실, 방향 적중률, 비용 차감 수익률, 최대 낙폭과 거래 횟수를 남깁니다. 비용·복리·체결 계산은 기존 가격 모델 평가의 기본 및 높은 비용 시나리오를 그대로 사용합니다. [평가 비용과 체결 방식](daily-learning-evaluation.md)
