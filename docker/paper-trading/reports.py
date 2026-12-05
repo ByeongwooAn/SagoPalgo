@@ -91,6 +91,8 @@ def daily_report(config, day, daily, totals, change, state):
         f'- 시세 범위 {status} · 최장 기록 공백 {gap_duration(longest)} · '
         f'주문 판단에 사용한 관측 {"미기록" if decisions is None else f"{decisions:,}건"}',
         f'- 기준가 보류 {"발생" if held_basis else "기록 없음"}', '', '## 주문과 체결', '']
+    if config.get('wait_until_next_session'):
+        info.insert(-2, f"- 다음 정규장 대기로 재진입을 보류한 시세 {daily.get('reentry_wait_observations', 0):,}건")
     if not daily['events']:
         info += ['기록된 주문과 체결이 없습니다.', '']
     for event in daily['events']:

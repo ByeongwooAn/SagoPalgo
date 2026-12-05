@@ -327,7 +327,7 @@ class SharedAccount:
             previous = equity
             previous_paid = capital
         if not dates or len(summaries) != len(dates):
-            return
+            return summaries
         last_day, equity, _, total, held_equity, _ = summaries[-1]
         returns = '미확정' if total is None else f'{total / previous_paid:.2%}'
         final = ['# 공유 모의매매 계좌 최종 보고서', '', f'- 시험 거래일 {dates[0]} ~ {last_day}',
@@ -361,6 +361,7 @@ class SharedAccount:
         final.extend(f'| [{day}](daily/{day}.md) | {money(change)} | {money(value)} | {money(held_value)} |'
                      for day, value, change, _, held_value, _ in summaries)
         self.write_report(folder / 'final.md', final, write)
+        return summaries
 
     @staticmethod
     def write_report(path, lines, write):
@@ -368,12 +369,12 @@ class SharedAccount:
         if not path.exists() or path.read_text(encoding='utf-8') != body:
             write(path, body)
 
-    def initialize(self, config_path, storage, clock=now, *, seed_orders=True):
+    def initialize(self, config_path, storage, clock=now, *, seed_orders=True, fresh=False):
         with self.path.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return self._initialize(config_path, storage, clock, seed_orders)
+            return self._initialize(config_path, storage, clock, seed_orders, fresh)
 
-    def _initialize(self, config_path, storage, clock, seed_orders):
+    def _initialize(self, config_path, storage, clock, seed_orders, fresh):
         config = json.loads(config_path.read_text(encoding='utf-8'))
         capital, budget = D(config['cash']), D(config['order_amount'])
         ids = config['runs']
@@ -392,7 +393,9 @@ class SharedAccount:
             raw = config_path.with_name(run + '.json').read_bytes()
             profile = json.loads(raw)
             ledger = storage / run / 'ledger.json'
-            if seed_orders or ledger.is_file():
+            if fresh and ledger.is_file():
+                raise ValueError('새 시험 원장 위치에 기존 종목 원장이 있습니다.')
+            if not fresh and (seed_orders or ledger.is_file()):
                 state = json.loads(ledger.read_text(encoding='utf-8'))
             else:
                 state = initial_state(D(profile['cash']), requested)

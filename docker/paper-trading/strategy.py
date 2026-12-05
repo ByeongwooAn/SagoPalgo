@@ -13,6 +13,7 @@ TARGET = D('1.05')
 SMA_CUT = D('0.98')
 SMA_RULE = '직전 5거래일 종가 평균의 98%와 전일 종가 중 낮은 가격 이하'
 PREVIOUS_CLOSE_RULE = '직전 정규장 종가 × 0.95'
+REENTRY_RULE = '직전 청산 평균 체결가 × 0.95'
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ def condition(state, prior, tick, costs, entry_average=None):
             return None
         rule, base = '직전 매수 평균 체결가 × 0.95', D(state['last_buy'])
     elif state['last_sale'] is not None:
-        rule, base = '직전 청산 평균 체결가 × 0.95', D(state['last_sale'])
+        rule, base = REENTRY_RULE, D(state['last_sale'])
     elif entry_average is not None:
         threshold = min(entry_average * SMA_CUT, prior)
         if tick.price <= threshold:
@@ -145,7 +146,7 @@ def order_limits(state, evidence, tick, costs, amount, buying_power, sizing):
     return (budget, None) if costs.affordable(budget, tick.price) else None
 
 
-def apply_tick(state, day, tick, costs, amount, buying_power=None):
+def apply_tick(state, day, tick, costs, amount, buying_power=None, *, reentry_session=None):
     order = state['pending']
     seed = state.get('seed_order')
     if order is None and seed and seed['status'] == 'QUEUED':
@@ -172,6 +173,10 @@ def apply_tick(state, day, tick, costs, amount, buying_power=None):
         evidence = condition(state, D(day['prior']), tick, costs, D(average) if average is not None else None)
     if order is None:
         if evidence is None:
+            return
+        if (reentry_session is not None and evidence['side'] == 'BUY' and not D(state['quantity'])
+                and state.get('last_sale_session') == reentry_session):
+            day['reentry_wait_observations'] = day.get('reentry_wait_observations', 0) + 1
             return
         sizing = state.get('orderSizing', {}).get(evidence['side'].lower())
         limits = order_limits(state, evidence, tick, costs, amount, buying_power, sizing)
@@ -254,6 +259,8 @@ def apply_tick(state, day, tick, costs, amount, buying_power=None):
         state['liquidation'] = liquidation if held else None
         if not held:
             state['last_sale'] = str(D(liquidation['gross']) / D(liquidation['qty']))
+            if reentry_session is not None:
+                state['last_sale_session'] = reentry_session
 
     state.update(cash=str(cash + change), quantity=str(held), cost=str(cost))
     order['remaining'] = str(remaining - qty)
