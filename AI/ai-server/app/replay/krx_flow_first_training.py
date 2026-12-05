@@ -57,26 +57,35 @@ def clean_bar(row):
         return False
 
 
+def verified_bar(prices, day):
+    rows, reference, _, _ = prices
+    row = rows.get(day.isoformat())
+    if clean_bar(row) and reference.get(day.strftime("%Y%m%d")) == tuple(row[key] for key in PRICE_FIELDS):
+        return row
+    return None
+
+
+def price_inference(ticker, window, bars):
+    inputs = [{"businessDate": day.isoformat(), "opened": row["open"], "high": row["high"],
+               "low": row["low"], "closed": row["close"], "volume": row["volume"]}
+              for day, row in zip(window, bars, strict=True)]
+    request = DailyInferenceRequest(stockCode=ticker, market="KOSPI", provider="KIS", priceBasis="RAW",
+                                    signalDate=window[-1], bars=inputs)
+    return infer_daily(request)
+
+
 def link_prices(prices, ticker, window, target, flow):
-    rows, reference, checked_at, _ = prices
+    rows, _, checked_at, _ = prices
     if target is None:
         return None
     close = time(16, 30) if target == CSAT_SESSION_2026 else time(15, 30)
     if checked_at < datetime.combine(target, close, KST):
         return None
     bars = [rows.get(day.isoformat()) for day in window]
-    answer = rows.get(target.isoformat())
-    if not all(clean_bar(row) for row in [*bars, answer]):
+    answer = verified_bar(prices, target)
+    if not answer or not verified_bar(prices, window[-1]) or not all(clean_bar(row) for row in bars):
         return None
-    if any(reference.get(day.strftime("%Y%m%d")) != tuple(row[key] for key in PRICE_FIELDS)
-           for day, row in ((window[-1], bars[-1]), (target, answer))):
-        return None
-    inputs = [{"businessDate": day.isoformat(), "opened": row["open"], "high": row["high"],
-               "low": row["low"], "closed": row["close"], "volume": row["volume"]}
-              for day, row in zip(window, bars, strict=True)]
-    request = DailyInferenceRequest(stockCode=ticker, market="KOSPI", provider="KIS", priceBasis="RAW",
-                                    signalDate=window[-1], bars=inputs)
-    baseline = infer_daily(request)
+    baseline = price_inference(ticker, window, bars)
     fields = flow[3]
     return {"priceProbability": baseline.probability, "priceModelSha256": baseline.model_sha256,
             "threshold": baseline.threshold, "foreignNetBuyRatio": fields["frgn_ntby_qty"] / fields["acml_vol"],
