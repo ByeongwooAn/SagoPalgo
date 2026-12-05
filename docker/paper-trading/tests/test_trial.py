@@ -185,6 +185,7 @@ class FakeMarket:
         self.base = D(1000000)
         self.price = D(900000)
         self.close_price = None
+        self.adjusted_price = None
         self.close_evidence = None
 
     def is_open(self, day):
@@ -201,6 +202,9 @@ class FakeMarket:
 
     def close(self, day):
         return self.close_price
+
+    def adjusted_close(self, day):
+        return self.adjusted_price
 
     def corroborate_prior_close(self, prior_close, hold_day, base):
         return self.close_evidence
@@ -318,7 +322,7 @@ class Integration(unittest.TestCase):
         market = object.__new__(KisNasdaqMarket)
         market.krw_per_usd, market.identity = D(1500), 'DNASNVDA'
         market.overseas = lambda endpoint, *_args, **_kwargs: (
-            {'output': {'base': '120.50'}} if endpoint == 'price' else {
+            {'output': {'rsym': 'DNASNVDA', 'base': '120.50'}} if endpoint == 'price' else {
                 'output1': {'rsym': 'DNASNVDA'},
                 'output2': [{'khms': '235959', 'last': '118.25', 'evol': '3'}]})
         day = date(2026, 11, 30)
@@ -359,16 +363,56 @@ class Integration(unittest.TestCase):
             market.base += D('0.45')
             clock[0] += timedelta(seconds=10)
             self.assertEqual(run.step(), '기준가 확인 필요')
-            with patch.object(market, 'previous_close') as verify:
+            market.adjusted_price = market.base
+            with patch.object(market, 'previous_close', wraps=market.previous_close) as verify:
                 clock[0] += timedelta(minutes=5)
                 self.assertEqual(run.step(), '기준가 확인 필요')
-                verify.assert_not_called()
+                verify.assert_called_once_with(target)
+                clock[0] += timedelta(seconds=10)
+                run.step()
+                verify.assert_called_once()
+                daily = run.state['days'][str(target)]
+                self.assertEqual(D(daily['nasdaq_basis']['adjusted_close']), market.base)
+                self.assertEqual(D(daily['nasdaq_basis']['raw_close']), D(1000000))
+                self.assertEqual(D(daily['prior']), D(1000000))
             clock[0] = datetime(2026, 12, 1, 6, 2, tzinfo=KST)
             market.close_price = D('940000')
             self.assertEqual(run.step(), '종료')
             report = root / 'reports/test-nvda/daily/2026-11-30.md'
             self.assertIn('고정 환율 1 USD = 1,500.00원', report.read_text(encoding='utf-8'))
             self.assertIn('NASDAQ 기준가', report.read_text(encoding='utf-8'))
+
+    def test_nasdaq_preopen_uses_rechecked_raw_close_and_confirms_before_rewriting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            day = date(2026, 12, 4)
+            cfg = root / 'test.json'
+            cfg.write_text(json.dumps(dict(id='test-aapl', symbol='AAPL', name='애플',
+                market='NASDAQ', krw_per_usd='1500', cash='1000000', order_amount='100000',
+                fee_bps='5', sell_tax_bps='20', sessions={str(day): ['09:30', '16:00']})), encoding='utf-8')
+            clock = [datetime(2026, 12, 4, 23, 26, tzinfo=KST)]
+            market = FakeMarket(clock)
+            market.base = D('520275')
+            with patch.object(market, 'previous_close', return_value=(day - timedelta(days=1), market.base)) as fetch:
+                run = Trial(cfg, root / 'state', root / 'reports', lambda *_: market, lambda: clock[0])
+                self.addCleanup(run.lock.close)
+                previous = day_state(run.state, day - timedelta(days=1))
+                previous['close'] = dict(price='520350', asof='2026-12-04T06:02:00+09:00',
+                                         cash='1000000', cost='0', quantity='0', realized='0')
+                run.step()
+                run.step()
+                fetch.assert_called_once_with(day)
+                self.assertEqual(previous['close']['price'], '520350')
+                self.assertFalse(run.state['days'][str(day)]['events'])
+                clock[0] = datetime(2026, 12, 4, 23, 30, 1, tzinfo=KST)
+                self.assertEqual(run.step(allow_orders=False), '중지')
+                fetch.assert_called_once()
+                self.assertEqual(previous['close']['price'], '520275')
+                self.assertEqual(run.state['nasdaq_close_checks'][0]['old_price'], '520350')
+                self.assertEqual(run.state['days'][str(day)]['decision_observations'], 0)
+                clock[0] += timedelta(seconds=10)
+                self.assertEqual(run.step(), '정규장 관측')
+                self.assertEqual(run.state['days'][str(day)]['decision_observations'], 1)
 
     def test_nasdaq_releases_persisted_rounding_hold_after_confirming_saved_close(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -414,6 +458,31 @@ class Integration(unittest.TestCase):
             run.step()
             report = root / 'reports/test-aapl/daily/2026-11-30.md'
             self.assertIn('허용 오차 확인 후 보류 해제', report.read_text(encoding='utf-8'))
+
+    def test_nasdaq_rechecks_out_of_tolerance_hold_and_waits_for_the_next_tick(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            day, previous = date(2026, 12, 4), date(2026, 12, 3)
+            cfg = root / 'test.json'
+            cfg.write_text(json.dumps(dict(id='test-nvda', symbol='NVDA', name='엔비디아',
+                market='NASDAQ', krw_per_usd='1500', cash='1000000', order_amount='100000',
+                fee_bps='5', sell_tax_bps='20', sessions={str(day): ['09:30', '16:00']})), encoding='utf-8')
+            clock = [datetime(2026, 12, 4, 23, 31, tzinfo=KST)]
+            market = FakeMarket(clock)
+            market.base = D('225855')
+            run = Trial(cfg, root / 'state', root / 'reports', lambda *_: market, lambda: clock[0])
+            self.addCleanup(run.lock.close)
+            daily = day_state(run.state, day)
+            daily.update(prior='225894.9', prior_date=str(previous))
+            run.state['hold'] = dict(day=str(day), prior='225894.9', base='225855')
+            with patch.object(market, 'previous_close', return_value=(previous, market.base)):
+                self.assertEqual(run.step(), '정규장 관측')
+            self.assertIsNone(run.state['hold'])
+            self.assertEqual(D(daily['prior']), market.base)
+            self.assertEqual(daily['observations'], 0)
+            clock[0] += timedelta(seconds=10)
+            run.step()
+            self.assertEqual(daily['observations'], 1)
 
     def test_restart_retains_pending_and_emits_daily_and_final_reports(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -11,7 +11,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from market import KST, NEW_YORK, now
-from reports import money
+from reports import coverage, gap_duration, marked_value, money
 from strategy import Costs, D, ZERO, day_state, finish_order, initial_state
 
 
@@ -57,6 +57,29 @@ def last_price(state):
         if price is not None:
             return D(price)
     return None
+
+
+def seed_fills(state):
+    order = state.get('seed_order')
+    if not order:
+        return None
+    return [(day, D(fill['quantity']), D(fill['gross']) + D(fill['fee']))
+            for day, daily in state['days'].items() for fill in daily['events']
+            if fill['kind'] == '체결' and fill['side'] == 'BUY' and fill['id'] == order['id']]
+
+
+def closing_drawdown(start, closes):
+    index = peak = D(1)
+    drawdown = ZERO
+    previous = start
+    for equity, deposit in closes:
+        if equity is None or previous <= 0:
+            return '미확정'
+        index *= (equity - deposit) / previous
+        peak = max(peak, index)
+        drawdown = max(drawdown, (peak - index) / peak)
+        previous = equity
+    return f'{drawdown:.2%}'
 
 
 class SharedAccount:
@@ -249,28 +272,39 @@ class SharedAccount:
         dates = [day for day in dates if day >= start]
         initial = previous = previous_paid = D(metadata['cash'])
         summaries = []
+        baseline_fills = [seed_fills(state) for _, state in members.values()]
+        compare_hold = all(fills is not None for fills in baseline_fills) and any(baseline_fills)
         for day in dates:
-            marks = [(config, state['days'].get(day, {}).get('close'), state['hold'])
-                     for config, state in members.values()]
-            if any(mark is None for _, mark, _ in marks):
+            sessions = [(config, state['days'].get(day, {}), state['hold']) for config, state in members.values()]
+            if any(daily.get('close') is None for _, daily, _ in sessions):
                 break
             session = date.fromisoformat(day)
             cutoff = max(datetime.combine(session, time.fromisoformat(config['sessions'][day][1]),
                                           NEW_YORK if config.get('market') == 'NASDAQ' else KST)
-                         for config, _, _ in marks)
+                         for config, _, _ in sessions)
             capital = paid_in(initial, deposits, cutoff)
             daily_deposit = capital - previous_paid
-            cash = capital + sum((D(mark['cash']) - D(config['cash']) for config, mark, _ in marks), ZERO)
-            realized = sum((D(mark['realized']) for _, mark, _ in marks), ZERO)
+            cash = capital + sum((D(daily['close']['cash']) - D(config['cash'])
+                                  for config, daily, _ in sessions), ZERO)
+            realized = sum((D(daily['close']['realized']) for _, daily, _ in sessions), ZERO)
             values = []
-            for config, mark, hold in marks:
+            held_values = []
+            held_spent = ZERO
+            for index, (config, daily, hold) in enumerate(sessions):
+                mark = daily['close']
                 quantity = D(mark['quantity'])
                 costs = Costs(D(config['fee_bps']), D(config['sell_tax_bps']))
-                value = ZERO if not quantity else (costs.proceeds(quantity * D(mark['price']))
-                    if mark['price'] is not None and not (hold and day >= hold['day']) else None)
-                values.append((config['name'], quantity, value))
+                values.append((config['name'], quantity, marked_value(day, mark, hold, quantity, costs)))
+                if compare_hold:
+                    lots = [(filled, spent) for filled_day, filled, spent in baseline_fills[index] if filled_day <= day]
+                    held_spent += sum((spent for _, spent in lots), ZERO)
+                    held_quantity = sum((filled for filled, _ in lots), ZERO)
+                    held_values.append(marked_value(day, mark, hold, held_quantity, costs))
             equity = None if any(value is None for _, _, value in values) else cash + sum(
                 (value for _, _, value in values), ZERO)
+            held_equity = (capital - held_spent + sum(held_values, ZERO)
+                           if compare_hold and all(value is not None for value in held_values) else None)
+            excess = None if equity is None or held_equity is None else equity - held_equity
             change = None if equity is None or previous is None else equity - previous - daily_deposit
             total = None if equity is None else equity - capital
             body = [f'# 공유 모의매매 계좌 {day}', '', f'- 납입 자본금 {money(capital)} · 당일 추가 입금 {money(daily_deposit)}',
@@ -279,20 +313,53 @@ class SharedAccount:
                     '', '각 거래소의 해당 거래일 마감 평가를 합산합니다. 당일 추가 입금은 일일 순손익에서 차감합니다. 미국 종목은 현지 거래일로 묶고 원화로 환산합니다.',
                     '', '| 종목 | 보유 수량 | 매도 비용 차감 후 평가액 |', '| --- | ---: | ---: |']
             body.extend(f'| {name} | {quantity:f}주 | {money(value)} |' for name, quantity, value in values)
+            if compare_hold:
+                body += ['', f'- 초기 체결 단순 보유 순자산 {money(held_equity)} · 자동매매와의 차이 {money(excess)}']
+            body += ['', '## 장중 전략 검증', '',
+                     '| 종목 | 관측 상태 | 시세 관측 | 최장 기록 공백 | 보류 사유 |',
+                     '| --- | --- | ---: | ---: | --- |']
+            for config, daily, _ in sessions:
+                status, longest, held_basis, _ = coverage(daily)
+                reason = '기준가 불일치' if held_basis else '—'
+                body.append(f"| {config['name']} | {status} | {daily['observations']:,} | {gap_duration(longest)} | {reason} |")
             self.write_report(folder / 'daily' / f'{day}.md', body, write)
-            summaries.append((day, equity, change, total))
+            summaries.append((day, equity, change, total, held_equity, daily_deposit))
             previous = equity
             previous_paid = capital
         if not dates or len(summaries) != len(dates):
             return
-        last_day, equity, _, total = summaries[-1]
+        last_day, equity, _, total, held_equity, _ = summaries[-1]
         returns = '미확정' if total is None else f'{total / previous_paid:.2%}'
         final = ['# 공유 모의매매 계좌 최종 보고서', '', f'- 시험 거래일 {dates[0]} ~ {last_day}',
                  f'- 시작 현금 {money(initial)} · 총 납입 자본금 {money(previous_paid)} · 마감 순자산 {money(equity)}',
-                 f'- **최종 순손익 {money(total)} · 납입자본 대비 순손익률 {returns}**', '',
-                 '| 거래일 | 일일 순손익 | 마감 순자산 |', '| --- | ---: | ---: |']
-        final.extend(f'| [{day}](daily/{day}.md) | {money(change)} | {money(value)} |'
-                     for day, value, change, _ in summaries)
+                 f'- **최종 순손익 {money(total)} · 납입자본 대비 순손익률 {returns}**']
+        if compare_hold:
+            held_profit = None if held_equity is None else held_equity - previous_paid
+            excess = None if total is None or held_profit is None else total - held_profit
+            held_return = '미확정' if held_profit is None else f'{held_profit / previous_paid:.2%}'
+            actual_dd = closing_drawdown(initial, [(value, deposit) for _, value, _, _, _, deposit in summaries])
+            held_dd = closing_drawdown(initial, [(value, deposit) for _, _, _, _, value, deposit in summaries])
+            final += [f'- 초기 체결 단순 보유 순손익 {money(held_profit)} · 수익률 {held_return} · 자동매매 초과 손익 {money(excess)}',
+                      f'- 일별 마감 최대 낙폭 · 자동매매 {actual_dd} · 단순 보유 {held_dd}',
+                      '', '단순 보유는 실제 초기 주문의 체결량·매수가·매수 비용과 동일한 납입 현금을 적용합니다. '
+                      '두 방식 모두 같은 종가와 예상 매도 비용으로 평가하고, 마감 낙폭에서는 추가 납입의 영향을 제외합니다.']
+        else:
+            final += ['- 초기 체결 단순 보유 비교 대기 · 공유 계좌 구성 종목의 초기 주문 기록과 실제 체결이 필요합니다.']
+        final += ['', '## 장중 전략 검증', '',
+                  '| 종목 | 시세 관측일 / 개장일 | 최장 기록 공백 | 기준가 보류일 |',
+                  '| --- | ---: | ---: | ---: |']
+        for config, state in members.values():
+            days = [state['days'][day] for day in dates if state['days'][day]['open'] is True]
+            rows = [coverage(daily) for daily in days]
+            observed = sum(daily['observations'] > 0 for daily in days)
+            longest = max((row[1] for row in rows), default=0)
+            held_days = sum(row[2] for row in rows)
+            final.append(f"| {config['name']} | {observed}/{len(days)} | {gap_duration(longest)} | {held_days} |")
+        final += ['', '## 일별 손익', '',
+                  '| 거래일 | 일일 순손익 | 마감 순자산 | 초기 체결 단순 보유 순자산 |',
+                  '| --- | ---: | ---: | ---: |']
+        final.extend(f'| [{day}](daily/{day}.md) | {money(change)} | {money(value)} | {money(held_value)} |'
+                     for day, value, change, _, held_value, _ in summaries)
         self.write_report(folder / 'final.md', final, write)
 
     @staticmethod

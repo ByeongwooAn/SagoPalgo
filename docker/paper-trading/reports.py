@@ -1,5 +1,6 @@
 """Publish reports from the committed paper ledger, including data coverage."""
 
+from datetime import datetime
 from decimal import Decimal as D
 
 from strategy import CUT, PREVIOUS_CLOSE_RULE, SMA_CUT, SMA_RULE
@@ -13,12 +14,36 @@ def number(value):
     return '—' if value is None else f'{D(value).normalize():f}'
 
 
+def marked_value(day, mark, hold, quantity, costs):
+    if not quantity:
+        return D(0)
+    if mark['price'] is None or (hold and day >= hold['day']):
+        return None
+    return costs.proceeds(quantity * D(mark['price']))
+
+
+def coverage(daily):
+    observed = daily['observations']
+    longest = max((int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds())
+                   for start, end in daily['gaps']), default=0) if daily['open'] is True else 0
+    hold = daily.get('basis_hold') or '기준가 변경 확인 필요로 전략 중지' in daily['issues']
+    if daily['open'] is not True:
+        status = '휴장' if daily['open'] is False else '개장 미확인'
+    elif not observed:
+        status = '미관측'
+    else:
+        status = '일부 관측' if longest else '관측'
+    return status, longest, bool(hold), daily.get('decision_observations') if observed else 0
+
+
+def gap_duration(seconds):
+    return f'{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}'
+
+
 def stats(day, daily, state, costs):
     mark = daily['close']
     held, cash, basis = (D(mark[key]) for key in ('quantity', 'cash', 'cost'))
-    hold = state['hold']
-    verified = mark['price'] is not None and not (hold and day >= hold['day'])
-    value = costs.proceeds(held * D(mark['price'])) if held and verified else (None if held else D(0))
+    value = marked_value(day, mark, state['hold'], held, costs)
     fills = [event for event in daily['events'] if event['kind'] == '체결']
     return dict(equity=None if value is None else cash + value,
                 unrealized=None if value is None else value - basis,
@@ -40,7 +65,7 @@ def daily_report(config, day, daily, totals, change, state):
         f"- **일일 순손익 {money(change)}** · 당일 실현손익 {money(totals['realized'])} · 마감 미실현손익 {money(totals['unrealized'])}",
         f"- 마감 순자산 {money(totals['equity'])} · 누적 실현손익 {money(mark['realized'])}",
         '', '일일 순손익은 이전 마감 순자산 대비 증감입니다. 첫날은 가상 시작 현금과 비교합니다. '
-        '마감 순자산은 가상 현금과 보유분 예상 순매도대금의 합입니다.', '', '## 주문과 체결', '']
+        '마감 순자산은 가상 현금과 보유분 예상 순매도대금의 합입니다.', '']
     if config.get('market') == 'NASDAQ':
         info[2] = f"- 실행 `{config['id']}` · NASDAQ 현지 거래일 · 체결 시각 KST · {status}"
         info.insert(3, f"- 원화 환산 모의 원장 · 고정 환율 1 USD = {money(config['krw_per_usd'])}")
@@ -60,6 +85,12 @@ def daily_report(config, day, daily, totals, change, state):
         evidence = ', '.join(f'{date} {money(price)}' for date, price in daily['entry_closes'])
         info[4:4] = [f'- 최초 매수 기준 {money(threshold)} · 5거래일 종가 평균 {money(average)}',
                      f'- 평균 입력 {evidence}']
+    status, longest, held_basis, decisions = coverage(daily)
+    info += [
+        '## 장중 전략 검증', '',
+        f'- 시세 범위 {status} · 최장 기록 공백 {gap_duration(longest)} · '
+        f'주문 판단에 사용한 관측 {"미기록" if decisions is None else f"{decisions:,}건"}',
+        f'- 기준가 보류 {"발생" if held_basis else "기록 없음"}', '', '## 주문과 체결', '']
     if not daily['events']:
         info += ['기록된 주문과 체결이 없습니다.', '']
     for event in daily['events']:
@@ -83,6 +114,19 @@ def daily_report(config, day, daily, totals, change, state):
         hold = state['hold']
         market = config.get('market', 'KRX')
         info += [f"- 기준가 대조 중지 · {hold['day']} 직전 종가 {money(hold['prior'])}, {market} 기준가 {money(hold['base'])}"]
+    if daily.get('basis_hold'):
+        hold = daily['basis_hold']
+        info.append(f"- 기준가 보류 발생 `{hold['at']}` · 당시 전일 종가 {money(hold['prior'])}, 장중 기준가 {money(hold['base'])}")
+    if daily.get('basis_resolved_at'):
+        info.append(f"- 기준가 보류 해제 `{daily['basis_resolved_at']}`")
+    if basis := daily.get('nasdaq_basis'):
+        info.append(f"- NASDAQ 전일 원주가 종가 {money(basis['raw_close'])} · 장중 기준가 {money(basis['quote_base'])}")
+        if basis.get('adjusted_close') is not None:
+            info.append(f"- KIS 수정주가 {money(basis['adjusted_close'])} · 원주가와 구분하여 기록")
+    for check in state.get('nasdaq_close_checks', ()):
+        if check['day'] == day:
+            info.append(f"- NASDAQ 일봉 재조회 및 다음 장 기준가 대조로 종가 {money(check['old_price'])} → "
+                        f"{money(check['raw_close'])} 정정 `{check['checked_at']}`")
     for recovery in state.get('basis_recoveries', ()):
         if day in {recovery['close_day'], recovery['hold_day']}:
             if recovery.get('method') == 'nasdaq-tolerance':
@@ -125,6 +169,10 @@ def publish(folder, state, config, costs, finished, write):
     profit = None if previous is None else previous - start
     returns = '미확정' if profit is None else f'{profit / start:.2%}'
     coverage_count = sum(daily['observations'] > 0 for _, daily, _, _ in summaries)
+    open_days = [daily for _, daily, _, _ in summaries if daily['open'] is True]
+    coverage_rows = [coverage(daily) for daily in open_days]
+    longest = max((row[1] for row in coverage_rows), default=0)
+    held_days = sum(row[2] for row in coverage_rows)
     buy_count = sum(values['buy'] for _, _, values, _ in summaries)
     sell_count = sum(values['sell'] for _, _, values, _ in summaries)
     total_cost = sum((D(event['fee']) + D(event['tax']) for _, daily, _, _ in summaries
@@ -137,7 +185,7 @@ def publish(folder, state, config, costs, finished, write):
     trading_dates = 'NASDAQ 현지 거래일' if config.get('market') == 'NASDAQ' else 'KST'
     lines = [f"# {config['name']} 모의매매 최종 보고서", '',
         f"- 실행 `{config['id']}` · {summaries[0][0]} ~ {last_day} {trading_dates} · {status}",
-        f"- 가상 시작 현금 {money(start)} · 장중 시세 관측일 {coverage_count}/{len(summaries)}일",
+        f"- 가상 시작 현금 {money(start)}",
         f"- **최종 순손익 {money(profit)} · 수익률 {returns}** · 마감 순자산 {money(previous)}",
         f"- 누적 실현손익 {money(last['close']['realized'])} · 마감 미실현손익 {money(totals['unrealized'])}",
         f"- 누적 매수 체결 {buy_count}건 · 매도 체결 {sell_count}건 · 체결 비용 {money(total_cost)}",
@@ -145,15 +193,21 @@ def publish(folder, state, config, costs, finished, write):
         f"- 최대 보유 매입원가 {money(state['max_invested'])} · 관측 기준 최대 낙폭 {D(state['drawdown']):.2%}",
         f"- 비용 가정 편도 수수료 {config['fee_bps']}bps · 매도 추가 비용 {config['sell_tax_bps']}bps", '',
         '최대 낙폭은 확인된 장중 시세와 마감 평가에서 구한 값입니다. 관측 공백과 체결 모형은 일별 보고서와 전략 문서에서 확인할 수 있습니다.', '',
-        '## 일별 결과', '', '| 거래일 | 시세 관측 | 매수 체결 | 매도 체결 | 일일 순손익 | 마감 순자산 |',
-        '| --- | ---: | ---: | ---: | ---: | ---: |']
+        '## 장중 전략 검증', '',
+        f'- 시세 관측일 {coverage_count}/{len(open_days)}개장일 · 최장 기록 공백 {gap_duration(longest)} · 기준가 보류 {held_days}일',
+        '- 시세 1건 이상을 관측일로 집계합니다. 주문 판단 건수와 공백은 아래 거래일 링크에서 확인할 수 있습니다.', '',
+        '## 일별 결과', '', '| 거래일 | 장중 상태 | 시세 관측 | 매수 체결 | 매도 체결 | 일일 순손익 | 마감 순자산 |',
+        '| --- | --- | ---: | ---: | ---: | ---: | ---: |']
     if config.get('market') == 'NASDAQ':
         lines.insert(3, f"- 원화 환산 모의 원장 · 고정 환율 1 USD = {money(config['krw_per_usd'])}")
     if state.get('shared_from'):
         lines = [line.replace('가상 시작 현금', '종목 비교 기준 자본').replace('마감 순자산', '종목 비교 기준 마감 자산')
                  .replace('마감 현금', '종목 비교 기준 마감 현금') for line in lines]
     for day, daily, values, change in summaries:
-        lines += [f"| [{day}](daily/{day}.md) | {daily['observations']:,} | {values['buy']} | {values['sell']} | {money(change)} | {money(values['equity'])} |"]
+        status, _, held_basis, _ = coverage(daily)
+        if held_basis:
+            status += ' · 기준가 보류'
+        lines += [f"| [{day}](daily/{day}.md) | {status} | {daily['observations']:,} | {values['buy']} | {values['sell']} | {money(change)} | {money(values['equity'])} |"]
     update(folder / 'final.md', '\n'.join(lines) + '\n')
 
 

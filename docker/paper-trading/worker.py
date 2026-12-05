@@ -20,6 +20,8 @@ from strategy import (Costs, D, PREVIOUS_CLOSE_RULE, SMA_RULE, apply_tick, day_s
 POLL_SECONDS = 10
 GAP_SECONDS = 30
 BASIS_RECHECK_INTERVAL = timedelta(minutes=5)
+PREOPEN_REFERENCE_WINDOW = timedelta(minutes=5)
+PREOPEN_RETRY_INTERVAL = timedelta(minutes=1)
 NASDAQ_BASIS_TOLERANCE_USD = D('0.0001')
 LOG = logging.getLogger('paper-trial')
 
@@ -83,6 +85,7 @@ class Trial:
             raise
         self.last_close_attempt = {}
         self.last_basis_check = None
+        self.last_preopen_check = None
         self.last_issue = None
         self.last_status = None
 
@@ -130,7 +133,7 @@ class Trial:
     def sma_applies(self, day):
         return self.sma_start is not None and day >= self.sma_start
 
-    def prepare_reference(self, day, daily):
+    def prepare_reference(self, day, daily, *, refresh=False):
         first_entry = not D(self.state['quantity']) and self.state['last_sale'] is None
         seed = self.state.get('seed_order')
         seed_waiting = seed and seed['status'] in {'QUEUED', 'ACTIVE'}
@@ -138,20 +141,41 @@ class Trial:
         rule = SMA_RULE if self.sma_applies(day) else PREVIOUS_CLOSE_RULE
         if daily.get('entry_rule', rule) != rule and daily['observations']:
             raise DataError('장중 최초 매수 규칙 변경 확인 필요')
-        if daily['prior'] is not None and (not need_sma or daily.get('entry_average') is not None):
+        saved_reference = self.market_name != 'NASDAQ' or daily.get('nasdaq_reference_checked_at') or daily['observations']
+        if not refresh and saved_reference and daily['prior'] is not None and (
+                not need_sma or daily.get('entry_average') is not None):
             return
         rows = self.market.recent_closes(day, 5) if need_sma else [self.market.previous_close(day)]
         closes = []
         for session, price in rows:
             recorded = self.state['days'].get(str(session), {}).get('close')
             # A same-session KRX close already observed by this trial takes priority over later daily lookups.
-            price = D(recorded['price']) if recorded and recorded['price'] else price
+            if self.market_name == 'KRX' and recorded and recorded['price']:
+                price = D(recorded['price'])
             closes.append((session, price))
         prior_date, prior = closes[-1]
         daily.update(prior=str(prior), prior_date=prior_date.isoformat(), entry_rule=rule)
         if need_sma:
             daily['entry_average'] = str(sum(price for _, price in closes) / 5)
             daily['entry_closes'] = [[session.isoformat(), str(price)] for session, price in closes]
+        if self.market_name == 'NASDAQ':
+            daily['nasdaq_reference_checked_at'] = self.clock().isoformat()
+
+    def precheck_nasdaq_reference(self, at, opening):
+        if self.state['hold'] or not opening - PREOPEN_REFERENCE_WINDOW <= at < opening:
+            return
+        daily = day_state(self.state, at.date())
+        if daily.get('nasdaq_reference_checked_at'):
+            return
+        if self.last_preopen_check is not None and at - self.last_preopen_check < PREOPEN_RETRY_INTERVAL:
+            return
+        self.last_preopen_check = at
+        try:
+            if self.verify_session(at.date(), daily):
+                self.prepare_reference(at.date(), daily, refresh=True)
+        except DataError as exc:
+            self.add_issue(daily, str(exc))
+        self.save()
 
     def basis_matches(self, prior, base):
         if self.market_name == 'NASDAQ':
@@ -163,8 +187,6 @@ class Trial:
         if hold is None:
             return
         base = D(hold['base'])
-        if self.market_name == 'NASDAQ' and not self.basis_matches(D(hold['prior']), base):
-            return
         if self.last_basis_check is not None and at - self.last_basis_check < BASIS_RECHECK_INTERVAL:
             return
         self.last_basis_check = at
@@ -211,25 +233,59 @@ class Trial:
         try:
             confirmed_day, confirmed_price = self.market.previous_close(hold_day)
         except DataError as exc:
-            LOG.warning('%s', exc)
+            LOG.warning('%s %s', self.config['id'], exc)
             return
-        if confirmed_day != previous_day or confirmed_price != D(hold['prior']):
+        if confirmed_day != previous_day:
+            return
+
+        daily = self.state['days'][hold['day']]
+        base, previous = D(hold['base']), D(hold['prior'])
+        if not self.basis_matches(confirmed_price, base):
+            try:
+                adjusted = self.market.adjusted_close(previous_day)
+            except DataError as exc:
+                LOG.warning('%s %s', self.config['id'], exc)
+                return
+            if adjusted is not None and self.basis_matches(adjusted, base):
+                daily['nasdaq_basis'] = dict(raw_close=str(confirmed_price), quote_base=str(base),
+                                            adjusted_close=str(adjusted))
+                self.save()
+            return
+        if self.basis_matches(previous, base) and confirmed_price != previous:
             return
 
         resolved = self.clock().astimezone(KST)
+        daily['nasdaq_basis'] = dict(raw_close=str(confirmed_price), quote_base=str(base))
+        daily['nasdaq_reference_checked_at'] = resolved.isoformat()
+        self.reconcile_nasdaq_close(daily, confirmed_price, base, resolved)
         self.state.setdefault('basis_recoveries', []).append(dict(
             method='nasdaq-tolerance', hold_day=hold['day'], close_day=previous_day.isoformat(),
-            prior=hold['prior'], base=hold['base'], resolved_at=resolved.isoformat()))
+            prior=str(confirmed_price), old_prior=hold['prior'], base=hold['base'], resolved_at=resolved.isoformat()))
         self.resume_after_basis_check(at, resolved, '기준가 재검증으로 잔량 취소')
-        LOG.info('%s NASDAQ %s 종가 대조, 기준가 보류 해제', self.config['symbol'], previous_day)
+
+    def reconcile_nasdaq_close(self, daily, confirmed, base, at):
+        previous_day = daily['prior_date']
+        mark = self.state['days'].get(previous_day, {}).get('close')
+        if mark and (mark['price'] is None or D(mark['price']) != confirmed):
+            self.state.setdefault('nasdaq_close_checks', []).append(dict(
+                day=previous_day, old_price=mark['price'], old_asof=mark['asof'], raw_close=str(confirmed),
+                quote_base=str(base), checked_at=at.isoformat()))
+            mark.update(price=str(confirmed), asof=at.isoformat())
+        daily['prior'] = str(confirmed)
+        if daily.get('entry_closes'):
+            daily['entry_closes'][-1][1] = str(confirmed)
+            daily['entry_average'] = str(sum(D(price) for _, price in daily['entry_closes']) / 5)
 
     def resume_after_basis_check(self, at, resolved, reason):
+        hold = self.state['hold']
         pending = self.state['pending']
         if pending is not None and not pending.get('seed'):
             finish_order(self.state, day_state(self.state, at.date()), resolved, reason)
         self.state['hold'] = None
         self.last_issue = None
+        self.state['days'][hold['day']]['basis_resolved_at'] = resolved.isoformat()
         self.save()
+        LOG.info('%s %s 기준가 보류 해제 · %s', self.config['id'], hold['day'], reason)
 
     def monitor(self, day, opening, closing, allow_orders=True):
         daily = day_state(self.state, day)
@@ -242,7 +298,10 @@ class Trial:
             base, tick = self.market.live(day, opening, closing)
             if not self.basis_matches(D(daily['prior']), base):
                 self.state['hold'] = dict(day=str(day), prior=daily['prior'], base=str(base))
+                daily['basis_hold'] = dict(self.state['hold'], at=self.clock().isoformat())
                 self.last_basis_check = None
+                LOG.warning('%s %s 기준가 보류 발생 · 전일 종가 %s · 장중 기준가 %s',
+                            self.config['id'], day, daily['prior'], base)
                 raise DataError('기준가 변경 확인 필요로 전략 중지')
         except DataError as exc:
             self.add_issue(daily, str(exc))
@@ -257,6 +316,10 @@ class Trial:
         recoveries = self.state.get('basis_recoveries')
         if recoveries and tick.at <= datetime.fromisoformat(recoveries[-1]['resolved_at']):
             return
+        if self.market_name == 'NASDAQ' and not daily.get('nasdaq_basis'):
+            prior = D(daily['prior'])
+            daily['nasdaq_basis'] = dict(raw_close=str(prior), quote_base=str(base))
+            self.reconcile_nasdaq_close(daily, prior, base, self.clock())
         previous = datetime.fromisoformat(daily['last']) if daily['last'] else max(start, opening)
         if tick.at - previous > timedelta(seconds=GAP_SECONDS):
             daily['gaps'].append([previous.isoformat(), tick.at.isoformat()])
@@ -268,10 +331,14 @@ class Trial:
             self.last_issue = None
         daily['last'] = tick.at.astimezone(KST).isoformat()
         daily['last_price'] = str(tick.price)
+        if not daily['observations']:
+            daily.setdefault('decision_observations', 0)
         daily['observations'] += 1
         before = len(daily['events'])
         threshold = self.state.get('orders_enabled_at')
         if allow_orders and (threshold is None or tick.at >= datetime.fromisoformat(threshold)):
+            if 'decision_observations' in daily:
+                daily['decision_observations'] += 1
             self.save(lambda available: self.trade(daily, tick, available))
         else:
             mark_risk(self.state, tick.price, self.costs)
@@ -330,6 +397,8 @@ class Trial:
                 self.save()
         elif at.date() in self.sessions:
             opening, closing = self.sessions[at.date()]
+            if self.market_name == 'NASDAQ' and at < opening:
+                self.precheck_nasdaq_reference(at, opening)
             if opening <= at < closing:
                 self.monitor(at.date(), opening, closing, allow_orders)
                 if self.state['hold']:

@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from market import KST
-from shared_account import SharedAccount
+from shared_account import SharedAccount, closing_drawdown
+from reports import coverage
 from strategy import Costs, D, Tick, apply_tick, day_state, initial_state
 
 
@@ -83,3 +84,17 @@ class SharedAccountTest(unittest.TestCase):
             self.assertIn('일일 순손익 -600.00원', reports['2026-11-30.md'])
             self.assertIn('공유 마감 현금 1,000,020.00원', reports['2026-11-30.md'])
             self.assertIn('납입 자본금 1,200,000.00원', reports['2026-11-30.md'])
+            self.assertIn('초기 체결 단순 보유 순손익 -600.00원', reports['final.md'])
+            self.assertIn('자동매매 초과 손익 0.00원', reports['final.md'])
+            self.assertIn('자동매매 0.30% · 단순 보유 0.30%', reports['final.md'])
+
+    def test_drawdown_excludes_cash_injections_and_rejects_missing_closes(self):
+        self.assertEqual(closing_drawdown(D(100), [(D(200), D(100)), (D(180), D(0))]), '10.00%')
+        self.assertEqual(closing_drawdown(D(100), [(None, D(0))]), '미확정')
+
+    def test_coverage_keeps_missing_decision_counts_and_historical_holds(self):
+        daily = dict(open=True, observations=5, gaps=[['2026-12-04T09:30:00-05:00', '2026-12-04T10:00:00-05:00']],
+                     issues={'기준가 변경 확인 필요로 전략 중지': 7})
+        self.assertEqual(coverage(daily), ('일부 관측', 1800, True, None))
+        daily.update(observations=0)
+        self.assertEqual(coverage(daily), ('미관측', 1800, True, 0))

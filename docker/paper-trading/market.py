@@ -306,9 +306,9 @@ class KisNasdaqMarket(KisMarket):
         return {session: session.weekday() < 5 and session not in NASDAQ_2026_HOLIDAYS
                 for session in window if session.year == 2026}
 
-    def bars(self, start, end):
+    def bars(self, start, end, *, adjusted=False):
         payload = self.overseas('dailyprice', 'HHDFS76240000', GUBN='0',
-                                BYMD=end.strftime('%Y%m%d'), MODP='0')
+                                BYMD=end.strftime('%Y%m%d'), MODP='1' if adjusted else '0')
         if (payload.get('output1') or {}).get('rsym') != self.identity:
             raise DataError('KIS NASDAQ 일봉 종목 미확인')
         rows = {}
@@ -324,10 +324,16 @@ class KisNasdaqMarket(KisMarket):
             raise DataError('KIS NASDAQ 종가 응답 형식 오류') from None
         return rows
 
+    def adjusted_close(self, day):
+        return self.bars(day, day, adjusted=True).get(day)
+
     def live(self, day, start, end):
         quote = self.overseas('price', 'HHDFS00000300')
         try:
-            base = positive(quote['output']['base']) * self.krw_per_usd
+            output = quote['output']
+            if output['rsym'] != self.identity:
+                raise ValueError('incorrect quote symbol')
+            base = positive(output['base']) * self.krw_per_usd
         except (KeyError, TypeError, ValueError, InvalidOperation):
             raise DataError('KIS NASDAQ 전일 기준가 미확인') from None
         trades = self.overseas('inquire-ccnl', 'HHDFS76200300', TDAY='1', KEYB='')
